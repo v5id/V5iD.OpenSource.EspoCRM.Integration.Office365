@@ -1,0 +1,11 @@
+{
+    "menuItems": {
+        "office365": {
+            "order": 2,
+            "groupIndex": 1,
+            "link": "#Office365",
+            "labelTranslation": "Global.labels.Microsoft 365",
+            "iconClass": "fab fa-microsoft"
+        }
+    }
+}

@@ -1,0 +1,21 @@
+{
+    "office365": {
+        "label": "Microsoft 365",
+        "order": 23,
+        "itemList": [
+            {
+                "url": "#Admin/office365",
+                "label": "Microsoft 365 Setup",
+                "iconClass": "fab fa-microsoft",
+                "description": "office365Setup",
+                "recordView": "office365-integration:views/admin/office365"
+            },
+            {
+                "url": "#Office365Account",
+                "label": "Connected Accounts",
+                "iconClass": "fas fa-plug",
+                "description": "office365Accounts"
+            }
+        ]
+    }
+}

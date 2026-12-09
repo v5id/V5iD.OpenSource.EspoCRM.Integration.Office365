@@ -1,0 +1,168 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Espo\Modules\Office365Integration\Sync;
+
+use Espo\Core\Field\DateTime;
+use Espo\Core\Utils\Log;
+use Espo\Modules\Office365Integration\Account\AccountService;
+use Espo\Modules\Office365Integration\Calendar\CalendarSync;
+use Espo\Modules\Office365Integration\Contacts\ContactSync;
+use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Graph\AuthException;
+use Espo\Modules\Office365Integration\Graph\GraphClientFactory;
+use Espo\Modules\Office365Integration\Graph\GraphException;
+use Espo\Modules\Office365Integration\Mail\EmailAccountManager;
+use Espo\Modules\Office365Integration\Mail\MailSync;
+use Espo\Modules\Office365Integration\OAuth\ProviderResolver;
+use Espo\Modules\Office365Integration\Office365Config;
+use Espo\ORM\EntityManager;
+use Throwable;
+
+/**
+ * Runs one sync pass for one account. Each feature is isolated: a failing calendar does not stop mail.
+ */
+class SyncService
+{
+    public function __construct(
+        private EntityManager $entityManager,
+        private AccountService $accountService,
+        private ProviderResolver $providerResolver,
+        private GraphClientFactory $graphClientFactory,
+        private MailSync $mailSync,
+        private CalendarSync $calendarSync,
+        private ContactSync $contactSync,
+        private EmailAccountManager $emailAccountManager,
+        private Office365Config $config,
+        private Log $log,
+    ) {}
+
+    /**
+     * @return array<string, int|string> Summary for logging.
+     */
+    public function sync(string $accountId): array
+    {
+        if (!$this->providerResolver->getActive()) {
+            return ['skipped' => 'not configured'];
+        }
+
+        if (!$this->accountService->acquireLock($accountId)) {
+            return ['skipped' => 'locked'];
+        }
+
+        try {
+            return $this->syncLocked($accountId);
+        } finally {
+            $this->accountService->releaseLock($accountId);
+        }
+    }
+
+    /**
+     * @return array<string, int|string>
+     */
+    private function syncLocked(string $accountId): array
+    {
+        $account = $this->accountService->getById($accountId);
+
+        if (!$account || !$account->isConnected()) {
+            return ['skipped' => 'not connected'];
+        }
+
+        $user = $this->entityManager->getEntityById('User', $account->getUserId());
+
+        if (!$user || !$user->get('isActive')) {
+            return ['skipped' => 'user inactive'];
+        }
+
+        $summary = [];
+        $errors = [];
+
+        try {
+            $client = $this->graphClientFactory->create($account);
+
+            if ($account->syncMail() && $this->config->isFeatureAllowed(Office365Config::FEATURE_MAIL)) {
+                $this->run('mail', $errors, function () use ($account, $client, &$summary) {
+                    // Self-heal the sending account (e.g. after an extension upgrade switched it off).
+                    $this->emailAccountManager->ensure($account);
+
+                    $summary['mailImported'] = $this->mailSync->pull($account, $client);
+                });
+            }
+
+            if ($account->syncCalendar() && $this->config->isFeatureAllowed(Office365Config::FEATURE_CALENDAR)) {
+                $this->run('calendar', $errors, function () use ($account, $client, &$summary) {
+                    $summary['calendarPushed'] = $this->calendarSync->push($account, $client);
+                    $summary['calendarPulled'] = $this->calendarSync->pull($account, $client);
+                });
+            }
+
+            if ($account->syncContacts() && $this->config->isFeatureAllowed(Office365Config::FEATURE_CONTACTS)) {
+                $this->run('contacts', $errors, function () use ($account, $client, &$summary) {
+                    $folderId = $this->contactSync->ensureFolder($account, $client);
+                    $summary['contactsPushed'] = $this->contactSync->push($account, $client, $folderId);
+                    $summary['contactsPulled'] = $this->contactSync->pull($account, $client, $folderId);
+                });
+            }
+        } catch (AuthException $e) {
+            $this->markAuthFailure($account, $e->getMessage());
+
+            return ['error' => 'auth'];
+        }
+
+        $this->entityManager->refreshEntity($account);
+
+        $account->set([
+            'lastSyncAt' => DateTime::createNow()->toString(),
+            'lastError' => $errors ? mb_substr(implode("\n", $errors), 0, 4000) : null,
+            'errorCount' => $errors ? ((int) $account->get('errorCount')) + 1 : 0,
+        ]);
+
+        $this->entityManager->saveEntity($account);
+
+        return $summary;
+    }
+
+    /**
+     * @param string[] $errors
+     */
+    private function run(string $feature, array &$errors, callable $fn): void
+    {
+        try {
+            $fn();
+        } catch (AuthException $e) {
+            throw $e;
+        } catch (GraphException $e) {
+            if ($e->isAuthError()) {
+                throw new AuthException($e->getMessage(), 0, $e);
+            }
+
+            $errors[] = ucfirst($feature) . ': ' . $e->getMessage();
+            $this->log->warning("Office365: $feature sync failed: " . $e->getMessage());
+        } catch (Throwable $e) {
+            $errors[] = ucfirst($feature) . ': ' . $e->getMessage();
+            $this->log->error("Office365: $feature sync failed: " . $e->getMessage(), ['exception' => $e]);
+        }
+    }
+
+    private function markAuthFailure(Office365Account $account, string $message): void
+    {
+        $this->log->warning("Office365: account {$account->getId()} needs to reconnect: $message");
+
+        $this->entityManager->refreshEntity($account);
+
+        $account->set([
+            'status' => Office365Account::STATUS_ERROR,
+            'lastError' => 'Reconnect required: ' . mb_substr($message, 0, 1000),
+            'lastSyncAt' => DateTime::createNow()->toString(),
+        ]);
+
+        $this->entityManager->saveEntity($account);
+    }
+}

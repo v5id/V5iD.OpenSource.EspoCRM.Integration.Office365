@@ -1,0 +1,7 @@
+{
+    "Office365Sync": {
+        "name": "Microsoft 365 Sync",
+        "preparatorClassName": "Espo\\Modules\\Office365Integration\\Jobs\\SyncAccountsPreparator",
+        "jobClassName": "Espo\\Modules\\Office365Integration\\Jobs\\SyncAccount"
+    }
+}

@@ -1,0 +1,19 @@
+[
+    {
+        "name": "name",
+        "link": true
+    },
+    {
+        "name": "msEmail"
+    },
+    {
+        "name": "status"
+    },
+    {
+        "name": "lastSyncAt"
+    },
+    {
+        "name": "errorCount",
+        "width": 8
+    }
+]

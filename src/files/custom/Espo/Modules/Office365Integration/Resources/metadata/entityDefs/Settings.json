@@ -1,0 +1,87 @@
+{
+    "fields": {
+        "office365TenantId": {
+            "type": "varchar",
+            "maxLength": 255,
+            "readOnly": true
+        },
+        "office365ClientId": {
+            "type": "varchar",
+            "maxLength": 64,
+            "readOnly": true
+        },
+        "office365OAuthProviderId": {
+            "type": "varchar",
+            "maxLength": 24,
+            "readOnly": true
+        },
+        "office365AllowedFeatures": {
+            "type": "multiEnum",
+            "options": [
+                "Mail",
+                "Calendar",
+                "Contacts"
+            ],
+            "default": [
+                "Mail",
+                "Calendar",
+                "Contacts"
+            ]
+        },
+        "office365CalendarEntityTypes": {
+            "type": "multiEnum",
+            "options": [
+                "Meeting",
+                "Call"
+            ],
+            "default": [
+                "Meeting",
+                "Call"
+            ]
+        },
+        "office365CalendarPastDays": {
+            "type": "int",
+            "min": 0,
+            "max": 365,
+            "default": 30
+        },
+        "office365CalendarFutureDays": {
+            "type": "int",
+            "min": 30,
+            "max": 1825,
+            "default": 365
+        },
+        "office365MailFolders": {
+            "type": "multiEnum",
+            "options": [
+                "inbox",
+                "sentitems"
+            ],
+            "default": [
+                "inbox",
+                "sentitems"
+            ]
+        },
+        "office365MailInitialDays": {
+            "type": "int",
+            "min": 0,
+            "max": 365,
+            "default": 7
+        },
+        "office365MaxMessagesPerRun": {
+            "type": "int",
+            "min": 10,
+            "max": 2000,
+            "default": 200
+        },
+        "office365ContactFolderName": {
+            "type": "varchar",
+            "maxLength": 100,
+            "default": "EspoCRM"
+        },
+        "office365SsoTenantRestriction": {
+            "type": "bool",
+            "default": true
+        }
+    }
+}

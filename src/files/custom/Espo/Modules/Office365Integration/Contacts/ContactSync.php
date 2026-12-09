@@ -1,0 +1,458 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Espo\Modules\Office365Integration\Contacts;
+
+use Espo\Core\FieldProcessing\EmailAddress\Saver as EmailAddressSaver;
+use Espo\Core\FieldProcessing\PhoneNumber\Saver as PhoneNumberSaver;
+use Espo\Core\FieldProcessing\Saver\Params as SaverParams;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Utils\Log;
+use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
+use Espo\Modules\Office365Integration\Graph\GraphClient;
+use Espo\Modules\Office365Integration\Graph\GraphException;
+use Espo\Modules\Office365Integration\Office365Config;
+use Espo\Modules\Office365Integration\Sync\LinkRepository;
+use Espo\Modules\Office365Integration\Sync\WriteOptions;
+use Espo\Modules\Office365Integration\Util\AddressBook;
+use Espo\Core\Entities\Person;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+
+/**
+ * Two-way sync between EspoCRM Contacts assigned to the user and a dedicated Outlook contact folder ("EspoCRM" by
+ * default). Using a dedicated folder keeps personal contacts out of the CRM; to bring an Outlook contact into the
+ * CRM, the user moves it into that folder.
+ *
+ * Deleting a contact in Outlook never deletes the CRM contact; it only removes the mapping.
+ */
+class ContactSync
+{
+    public const STATE_KEY = 'contacts';
+
+    private const PUSH_BATCH = 200;
+    private const PULL_BUDGET = 500;
+    private const PAGE_SIZE = 50;
+
+    private const SELECT = 'id,changeKey,givenName,middleName,surname,displayName,jobTitle,companyName,' .
+        'emailAddresses,businessPhones,homePhones,mobilePhone,businessAddress,homeAddress';
+
+    public function __construct(
+        private EntityManager $entityManager,
+        private LinkRepository $linkRepository,
+        private Office365Config $config,
+        private EmailAddressSaver $emailAddressSaver,
+        private PhoneNumberSaver $phoneNumberSaver,
+        private AddressBook $addressBook,
+        private Log $log,
+    ) {}
+
+    public function ensureFolder(Office365Account $account, GraphClient $client): string
+    {
+        $currentId = $account->get('contactFolderId');
+
+        if ($currentId) {
+            try {
+                $client->get('/me/contactFolders/' . rawurlencode($currentId), ['$select' => 'id']);
+
+                return $currentId;
+            } catch (GraphException $e) {
+                if (!$e->isNotFound()) {
+                    throw $e;
+                }
+            }
+        }
+
+        $name = $this->config->getContactFolderName();
+
+        $list = $client->get('/me/contactFolders', [
+            '$filter' => "displayName eq '" . str_replace("'", "''", $name) . "'",
+            '$select' => 'id,displayName',
+        ]);
+
+        $folderId = $list['value'][0]['id'] ?? null;
+
+        if (!$folderId) {
+            $created = $client->post('/me/contactFolders', ['displayName' => $name]);
+            $folderId = $created['id'] ?? null;
+        }
+
+        if (!is_string($folderId) || $folderId === '') {
+            throw new GraphException("Could not create the '$name' contact folder.");
+        }
+
+        if ($currentId && $currentId !== $folderId) {
+            // The folder was deleted in Outlook: everything must be pushed again.
+            $this->linkRepository->resetRemote($account->getId(), Office365SyncLink::RESOURCE_CONTACTS);
+            $account->setSyncState(self::STATE_KEY, null);
+        }
+
+        $account->set('contactFolderId', $folderId);
+        $this->entityManager->saveEntity($account);
+
+        return $folderId;
+    }
+
+    public function push(Office365Account $account, GraphClient $client, string $folderId): int
+    {
+        $count = 0;
+
+        foreach ($this->linkRepository->findPending(
+            $account->getId(),
+            Office365SyncLink::RESOURCE_CONTACTS,
+            self::PUSH_BATCH
+        ) as $link) {
+            try {
+                $this->pushLink($client, $link, $folderId);
+                $count++;
+            } catch (GraphException $e) {
+                if ($e->isFatalForRun()) {
+                    throw $e;
+                }
+
+                $this->log->warning("Office365: contact push failed for link {$link->getId()}: {$e->getMessage()}");
+                $this->linkRepository->markError($link, $e->getMessage());
+            }
+        }
+
+        return $count;
+    }
+
+    private function pushLink(GraphClient $client, Office365SyncLink $link, string $folderId): void
+    {
+        $entity = $link->getPendingAction() === Office365SyncLink::ACTION_DELETE ? null :
+            $this->entityManager->getEntityById('Contact', $link->getTargetId());
+
+        if (!$entity) {
+            if ($link->getRemoteId()) {
+                try {
+                    $client->delete('/me/contacts/' . rawurlencode($link->getRemoteId()));
+                } catch (GraphException $e) {
+                    if (!$e->isNotFound()) {
+                        throw $e;
+                    }
+                }
+            }
+
+            $this->linkRepository->remove($link);
+
+            return;
+        }
+
+        $payload = ContactMapper::toGraph($this->getContactData($entity));
+
+        $result = null;
+        $remoteId = $link->getRemoteId();
+
+        if ($remoteId) {
+            try {
+                $result = $client->patch('/me/contacts/' . rawurlencode($remoteId), $payload);
+            } catch (GraphException $e) {
+                if (!$e->isNotFound()) {
+                    throw $e;
+                }
+            }
+        }
+
+        if (!$result) {
+            $result = $client->post('/me/contactFolders/' . rawurlencode($folderId) . '/contacts', $payload);
+        }
+
+        $this->linkRepository->markSynced(
+            $link,
+            (string) ($result['id'] ?? $remoteId),
+            isset($result['changeKey']) ? (string) $result['changeKey'] : null
+        );
+    }
+
+    public function pull(Office365Account $account, GraphClient $client, string $folderId): int
+    {
+        $state = $account->getSyncState(self::STATE_KEY);
+
+        $url = $state['nextLink'] ?? $state['deltaLink'] ?? null;
+        $query = [];
+
+        if (!$url) {
+            $url = '/me/contactFolders/' . rawurlencode($folderId) . '/contacts/delta';
+            $query = ['$select' => self::SELECT];
+        }
+
+        $processed = 0;
+
+        while ($processed < self::PULL_BUDGET) {
+            try {
+                $page = $client->get($url, $query, ['Prefer' => 'odata.maxpagesize=' . self::PAGE_SIZE]);
+            } catch (GraphException $e) {
+                if ($e->isSyncStateInvalid()) {
+                    $account->setSyncState(self::STATE_KEY, null);
+                    $this->entityManager->saveEntity($account);
+
+                    return $processed;
+                }
+
+                throw $e;
+            }
+
+            $query = [];
+
+            foreach ($page['value'] ?? [] as $contact) {
+                if (is_array($contact)) {
+                    $this->processRemote($account, $contact);
+                    $processed++;
+                }
+            }
+
+            if (!empty($page['@odata.nextLink'])) {
+                $url = (string) $page['@odata.nextLink'];
+                $account->setSyncState(self::STATE_KEY, ['nextLink' => $url]);
+                $this->entityManager->saveEntity($account);
+
+                continue;
+            }
+
+            if (!empty($page['@odata.deltaLink'])) {
+                $account->setSyncState(self::STATE_KEY, ['deltaLink' => (string) $page['@odata.deltaLink']]);
+                $this->entityManager->saveEntity($account);
+            }
+
+            break;
+        }
+
+        return $processed;
+    }
+
+    /**
+     * @param array<string, mixed> $contact
+     */
+    private function processRemote(Office365Account $account, array $contact): void
+    {
+        $remoteId = (string) ($contact['id'] ?? '');
+
+        if ($remoteId === '') {
+            return;
+        }
+
+        $link = $this->linkRepository->findByRemoteId($account->getId(), Office365SyncLink::RESOURCE_CONTACTS, $remoteId);
+
+        if (isset($contact['@removed'])) {
+            if ($link) {
+                $this->linkRepository->remove($link);
+            }
+
+            return;
+        }
+
+        $changeKey = isset($contact['changeKey']) ? (string) $contact['changeKey'] : null;
+
+        if ($link) {
+            if (
+                ($changeKey !== null && $changeKey === $link->getRemoteChangeKey()) ||
+                $link->getPendingAction() !== Office365SyncLink::ACTION_NONE
+            ) {
+                return;
+            }
+
+            $entity = $this->entityManager->getEntityById('Contact', $link->getTargetId());
+
+            if (!$entity) {
+                $this->linkRepository->remove($link);
+                $link = null;
+            } else {
+                $this->save($account, $entity, ContactMapper::fromGraph($contact), false);
+                $this->linkRepository->markSynced($link, $remoteId, $changeKey);
+
+                return;
+            }
+        }
+
+        $mapped = ContactMapper::fromGraph($contact);
+        $entity = $this->findByEmails($mapped['emails']);
+
+        if ($entity) {
+            $existing = $this->linkRepository->findForTarget($account->getId(), 'Contact', $entity->getId());
+
+            if ($existing) {
+                $this->linkRepository->markSynced($existing, $remoteId, $changeKey);
+
+                return;
+            }
+
+            $this->save($account, $entity, $mapped, false);
+        } else {
+            $entity = $this->entityManager->getNewEntity('Contact');
+            $entity->set('assignedUserId', $account->getUserId());
+
+            if ($mapped['companyName']) {
+                $company = $this->entityManager
+                    ->getRDBRepository('Account')
+                    ->select(['id'])
+                    ->where(['name' => $mapped['companyName']])
+                    ->findOne();
+
+                if ($company) {
+                    $entity->set('accountId', $company->getId());
+                }
+            }
+
+            $this->save($account, $entity, $mapped, true);
+        }
+
+        $link = $this->linkRepository->create(
+            $account->getId(),
+            Office365SyncLink::RESOURCE_CONTACTS,
+            'Contact',
+            $entity->getId(),
+            Office365SyncLink::ORIGIN_OFFICE365
+        );
+
+        $this->linkRepository->markSynced($link, $remoteId, $changeKey);
+    }
+
+    /**
+     * @param array{
+     *     attributes: array<string, ?string>,
+     *     emails: string[],
+     *     phones: array<int, array{phoneNumber: string, type: string}>,
+     *     companyName: ?string,
+     * } $mapped
+     */
+    private function save(Office365Account $account, Entity $entity, array $mapped, bool $isNew): void
+    {
+        foreach ($mapped['attributes'] as $name => $value) {
+            // Never blank out CRM data with an empty Outlook field.
+            if (!$entity->hasAttribute($name) || ($value === null && !$isNew)) {
+                continue;
+            }
+
+            $entity->set($name, $value);
+        }
+
+        $existingEmails = $isNew || !$entity instanceof Person ? [] : $this->addressBook->getEmailData($entity);
+        $existingPhones = $isNew || !$entity instanceof Person ? [] : $this->addressBook->getPhoneData($entity);
+
+        $emails = ContactMapper::mergeEmails($existingEmails, $mapped['emails']);
+        $phones = ContactMapper::mergePhones($existingPhones, $mapped['phones']);
+
+        $emailsChanged = count($emails) !== count($existingEmails);
+        $phonesChanged = count($phones) !== count($existingPhones);
+
+        if ($emailsChanged) {
+            $entity->set('emailAddressData', $emails);
+        }
+
+        if ($phonesChanged) {
+            $entity->set('phoneNumberData', $phones);
+        }
+
+        $options = WriteOptions::forUser($account->getUserId(), $isNew) + [
+            SaveOption::KEEP_NEW => true,
+            SaveOption::KEEP_DIRTY => true,
+        ];
+
+        $this->entityManager->saveEntity($entity, $options);
+
+        $params = SaverParams::create()->withRawOptions($options);
+
+        if ($emailsChanged || $isNew) {
+            $this->emailAddressSaver->process($entity, $params);
+        }
+
+        if ($phonesChanged || $isNew) {
+            $this->phoneNumberSaver->process($entity, $params);
+        }
+
+        $entity->setAsNotNew();
+        $entity->updateFetchedValues();
+    }
+
+    /**
+     * @param string[] $emails
+     */
+    private function findByEmails(array $emails): ?Entity
+    {
+        foreach ($emails as $address) {
+            $found = $this->addressBook->findByEmail('Contact', $address);
+
+            if ($found) {
+                return $this->entityManager->getEntityById('Contact', $found->getId());
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Queue all contacts assigned to the user (used when contact sync is switched on).
+     */
+    public function queueExisting(Office365Account $account): int
+    {
+        $collection = $this->entityManager
+            ->getRDBRepository('Contact')
+            ->select(['id'])
+            ->where(['assignedUserId' => $account->getUserId()])
+            ->limit(0, 5000)
+            ->find();
+
+        $count = 0;
+
+        foreach ($collection as $entity) {
+            if ($this->linkRepository->findForTarget($account->getId(), 'Contact', $entity->getId())) {
+                continue;
+            }
+
+            $this->linkRepository->create(
+                $account->getId(),
+                Office365SyncLink::RESOURCE_CONTACTS,
+                'Contact',
+                $entity->getId(),
+                Office365SyncLink::ORIGIN_ESPO,
+                Office365SyncLink::ACTION_PUSH
+            );
+
+            $count++;
+        }
+
+        return $count;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function getContactData(Entity $entity): array
+    {
+        $data = [];
+
+        foreach ([
+            'firstName', 'middleName', 'lastName', 'title', 'addressStreet', 'addressCity', 'addressState',
+            'addressCountry', 'addressPostalCode',
+        ] as $name) {
+            $data[$name] = $entity->hasAttribute($name) ? $entity->get($name) : null;
+        }
+
+        $data['accountName'] = null;
+
+        if ($entity->get('accountId')) {
+            $account = $this->entityManager->getEntityById('Account', $entity->get('accountId'));
+            $data['accountName'] = $account?->get('name');
+        }
+
+        $data['emailAddressData'] = [];
+        $data['phoneNumberData'] = [];
+
+        if ($entity instanceof Person) {
+            $data['emailAddressData'] = array_map(fn ($o) => (array) $o, $this->addressBook->getEmailData($entity));
+            $data['phoneNumberData'] = array_map(fn ($o) => (array) $o, $this->addressBook->getPhoneData($entity));
+        }
+
+        return $data;
+    }
+
+}

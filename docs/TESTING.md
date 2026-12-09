@@ -1,0 +1,44 @@
+# Testing
+
+## Unit tests
+
+```bash
+composer install && vendor/bin/phpunit
+# or, without Composer, using an EspoCRM installation's vendor directory:
+ESPOCRM_DIR=/var/www/espocrm phpunit
+```
+
+38 tests cover: event mapping (UTC, Windows time zones, all-day inclusive/exclusive, round trips), contact mapping and
+additive merges, the tenant check, PKCE (RFC 7636 test vector), HTML-to-text, the Graph client (throttling retries,
+error parsing, refusal of foreign, look-alike or other-port URLs) and the Graph mail transport (one-call send, Bcc via
+draft, draft clean-up, size guard).
+
+## What was verified for 0.1.0
+
+Run on **EspoCRM 9.3.11** (official release build, PHP 8.3, MariaDB 10.11):
+
+- Install, reinstall (upgrade path) and uninstall through `bin/command extension`. Uninstalling removes all files,
+  switches off the managed email accounts and the scheduled job, and restores EspoCRM's stock OIDC user provider.
+- API: admin-only setup endpoints, the user's own connection, a read-only admin record API, no API access to
+  mappings, input validation.
+- Connect flow up to the token request: authorization URL (state, S256 challenge, scopes, redirect URI), state
+  mismatch rejected, state single-use.
+- Hooks: queueing on create/update, ignoring unrelated field changes, reassignment, deletion, the past-window
+  filter, backfill when a feature is switched on.
+- Scheduled job → preparator → per-account job through `cron.php`; locking; per-feature error isolation.
+- Sending: EspoCRM's send pipeline → managed account → SMTP handler → Graph transport.
+- **Full sync against a mock Graph server** (two delta rounds, pagination): meetings (timed, all-day from a Pacific
+  time-zone event, cancelled and series master skipped, Teams URL, participants linked by email, attendee response),
+  remote update and deletion, echo suppression, push with `transactionId` and the body omitted when unchanged, contact
+  folder creation, contact push and pull (account match, title, typed phones), remote contact deletion keeping the CRM
+  record, and mail import through EspoCRM's importer with automatic parent linking.
+- UI in headless Chrome: admin panel entry, setup page, configuration dialog, connected-accounts list, the user page
+  and the menu entry, with no console errors.
+
+**EspoCRM 10.1.5:** PHP 8.4 was not available in the test environment, so 10.x was verified statically: every EspoCRM
+class the module uses exists in 10.1.5, and every interface it implements has an identical signature.
+
+**Not verified here:** calls to a real Microsoft 365 tenant (the test environment had no access to Microsoft's
+endpoints). Before production, run through: connect, receive and send mail, create and move events on both sides,
+add and edit contacts in the `EspoCRM` folder, and Microsoft sign-in with a non-admin user, on a staging instance
+of the EspoCRM version you run.

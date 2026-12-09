@@ -1,0 +1,372 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Espo\Modules\Office365Integration\OAuth;
+
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Error;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Field\DateTime;
+use Espo\Core\Utils\Crypt;
+use Espo\Core\Utils\Log;
+use Espo\Entities\OAuthAccount;
+use Espo\Entities\OAuthProvider;
+use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\AccountService;
+use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
+use Espo\Modules\Office365Integration\Graph\GraphClientFactory;
+use Espo\Modules\Office365Integration\Graph\GraphException;
+use Espo\Modules\Office365Integration\Mail\EmailAccountManager;
+use Espo\ORM\EntityManager;
+use Espo\Tools\OAuth\ConfigDataProvider as OAuthConfigDataProvider;
+use GuzzleHttp\Exception\GuzzleException;
+use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
+use League\OAuth2\Client\Provider\GenericProvider;
+use League\OAuth2\Client\Token\AccessTokenInterface;
+
+/**
+ * Per-user authorization-code flow with `state` and PKCE.
+ *
+ * The built-in OAuthAccount connect panel is admin-only and sends neither `state` nor a PKCE challenge, so this
+ * module runs its own flow but stores the resulting tokens in a built-in OAuthAccount record. Token refresh is
+ * then handled by EspoCRM's TokensProvider.
+ */
+class ConnectService
+{
+    private const STATE_TTL_SECONDS = 600;
+
+    public function __construct(
+        private EntityManager $entityManager,
+        private ProviderResolver $providerResolver,
+        private AccountService $accountService,
+        private OAuthConfigDataProvider $oAuthConfigDataProvider,
+        private GraphClientFactory $graphClientFactory,
+        private EmailAccountManager $emailAccountManager,
+        private Crypt $crypt,
+        private Log $log,
+    ) {}
+
+    /**
+     * @throws Forbidden
+     */
+    public function startAuthorization(User $user): string
+    {
+        $provider = $this->requireProvider();
+        $account = $this->accountService->getOrCreateForUser($user);
+
+        $state = Pkce::createState();
+        $verifier = Pkce::createVerifier();
+
+        $account->set([
+            'authStateHash' => Pkce::hashState($state),
+            'authVerifier' => $this->crypt->encrypt($verifier),
+            'authStartedAt' => DateTime::createNow()->toString(),
+        ]);
+
+        $this->entityManager->saveEntity($account);
+
+        $params = [
+            'client_id' => $provider->getClientId(),
+            'response_type' => 'code',
+            'response_mode' => 'query',
+            'redirect_uri' => $this->oAuthConfigDataProvider->getRedirectUri(),
+            'scope' => implode(' ', $provider->getScopes() ?: []),
+            'state' => $state,
+            'code_challenge' => Pkce::challenge($verifier),
+            'code_challenge_method' => 'S256',
+        ];
+
+        $prompt = $provider->getAuthorizationPrompt();
+
+        if ($prompt && $prompt !== 'none') {
+            $params['prompt'] = $prompt;
+        }
+
+        $loginHint = $user->getEmailAddress();
+
+        if ($loginHint) {
+            $params['login_hint'] = $loginHint;
+        }
+
+        return $provider->getAuthorizationEndpoint() . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @throws Error
+     */
+    public function complete(User $user, string $code, string $state): Office365Account
+    {
+        $provider = $this->requireProvider();
+        $account = $this->accountService->findByUserId($user->getId());
+
+        if (!$account) {
+            throw new BadRequest("No authorization in progress.");
+        }
+
+        $this->validateState($account, $state);
+
+        $verifier = $this->crypt->decrypt((string) $account->get('authVerifier'));
+
+        // State is single-use.
+        $account->set([
+            'authStateHash' => null,
+            'authVerifier' => null,
+            'authStartedAt' => null,
+        ]);
+
+        $this->entityManager->saveEntity($account);
+
+        $tokens = $this->exchangeCode($provider, $code, $verifier);
+
+        $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
+        $this->setTokens($oAuthAccount, $tokens);
+        $this->entityManager->saveEntity($oAuthAccount);
+
+        try {
+            $me = $this->graphClientFactory
+                ->createForOAuthAccount($oAuthAccount->getId())
+                ->get('/me', ['$select' => 'id,displayName,mail,userPrincipalName']);
+        } catch (GraphException $e) {
+            $this->clearTokens($oAuthAccount);
+
+            throw new Error("Could not read the Microsoft 365 profile: " . $e->getMessage());
+        }
+
+        $msUserId = (string) ($me['id'] ?? '');
+
+        if ($msUserId === '') {
+            $this->clearTokens($oAuthAccount);
+
+            throw new Error("Microsoft 365 profile has no ID.");
+        }
+
+        $this->assertNotConnectedElsewhere($msUserId, $account);
+
+        if ($account->getMsUserId() && $account->getMsUserId() !== $msUserId) {
+            // A different mailbox: previous mappings and delta tokens are meaningless now.
+            $this->resetMappings($account);
+        }
+
+        $account->set([
+            'oAuthAccountId' => $oAuthAccount->getId(),
+            'status' => Office365Account::STATUS_CONNECTED,
+            'msUserId' => $msUserId,
+            'msEmail' => strtolower((string) (($me['mail'] ?? null) ?: ($me['userPrincipalName'] ?? ''))) ?: null,
+            'msDisplayName' => $me['displayName'] ?? null,
+            'connectedAt' => DateTime::createNow()->toString(),
+            'lastError' => null,
+            'errorCount' => 0,
+        ]);
+
+        $this->entityManager->saveEntity($account);
+        $this->accountService->clearCache();
+
+        if ($account->syncMail()) {
+            $this->emailAccountManager->ensure($account);
+        }
+
+        return $account;
+    }
+
+    public function disconnect(User $user): void
+    {
+        $account = $this->accountService->findByUserId($user->getId());
+
+        if (!$account) {
+            return;
+        }
+
+        if ($account->getOAuthAccountId()) {
+            /** @var ?OAuthAccount $oAuthAccount */
+            $oAuthAccount = $this->entityManager
+                ->getEntityById(OAuthAccount::ENTITY_TYPE, $account->getOAuthAccountId());
+
+            if ($oAuthAccount) {
+                $this->clearTokens($oAuthAccount);
+            }
+        }
+
+        $this->emailAccountManager->deactivate($account);
+
+        $account->set([
+            'status' => Office365Account::STATUS_DISCONNECTED,
+            'lastError' => null,
+        ]);
+
+        $this->entityManager->saveEntity($account);
+        $this->accountService->clearCache();
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function requireProvider(): OAuthProvider
+    {
+        $provider = $this->providerResolver->getActive();
+
+        if (!$provider) {
+            throw new Forbidden("Microsoft 365 integration is not configured by the administrator.");
+        }
+
+        return $provider;
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function validateState(Office365Account $account, string $state): void
+    {
+        $expected = (string) $account->get('authStateHash');
+        $startedAt = $account->get('authStartedAt');
+
+        if ($expected === '' || !$startedAt) {
+            throw new BadRequest("No authorization in progress.");
+        }
+
+        if (!hash_equals($expected, Pkce::hashState($state))) {
+            throw new BadRequest("State mismatch.");
+        }
+
+        $started = DateTime::fromString($startedAt);
+
+        if ($started->addSeconds(self::STATE_TTL_SECONDS)->isLessThan(DateTime::createNow())) {
+            throw new BadRequest("Authorization expired. Please try again.");
+        }
+    }
+
+    /**
+     * @throws Error
+     */
+    private function exchangeCode(OAuthProvider $provider, string $code, string $verifier): AccessTokenInterface
+    {
+        $secret = $provider->getClientSecret();
+
+        $client = new GenericProvider([
+            'clientId' => $provider->getClientId(),
+            'clientSecret' => $secret ? $this->crypt->decrypt($secret) : null,
+            'redirectUri' => $this->oAuthConfigDataProvider->getRedirectUri(),
+            'urlAuthorize' => (string) $provider->getAuthorizationEndpoint(),
+            'urlAccessToken' => (string) $provider->getTokenEndpoint(),
+            'urlResourceOwnerDetails' => 'https://graph.microsoft.com/oidc/userinfo',
+        ]);
+
+        try {
+            return $client->getAccessToken('authorization_code', [
+                'code' => $code,
+                'code_verifier' => $verifier,
+            ]);
+        } catch (IdentityProviderException $e) {
+            $this->log->warning("Office365: token exchange rejected: " . $e->getMessage());
+
+            throw new Error("Microsoft rejected the authorization code: " . $e->getMessage());
+        } catch (GuzzleException $e) {
+            throw new Error("Token request failed: " . $e->getMessage());
+        }
+    }
+
+    private function getOrCreateOAuthAccount(
+        Office365Account $account,
+        OAuthProvider $provider,
+        User $user
+    ): OAuthAccount {
+        if ($account->getOAuthAccountId()) {
+            /** @var ?OAuthAccount $existing */
+            $existing = $this->entityManager
+                ->getEntityById(OAuthAccount::ENTITY_TYPE, $account->getOAuthAccountId());
+
+            if ($existing && $existing->get('providerId') === $provider->getId()) {
+                return $existing;
+            }
+        }
+
+        /** @var OAuthAccount $oAuthAccount */
+        $oAuthAccount = $this->entityManager->getNewEntity(OAuthAccount::ENTITY_TYPE);
+
+        $oAuthAccount->set([
+            'name' => 'Microsoft 365 - ' . ($user->getUserName() ?? $user->getId()),
+            'providerId' => $provider->getId(),
+            'userId' => $user->getId(),
+            'description' => 'Managed by the Microsoft 365 integration. Do not edit.',
+        ]);
+
+        return $oAuthAccount;
+    }
+
+    /**
+     * Mirrors EspoCRM's (internal) TokenSetter: tokens are encrypted at rest.
+     */
+    private function setTokens(OAuthAccount $oAuthAccount, AccessTokenInterface $tokens): void
+    {
+        $refreshToken = $tokens->getRefreshToken();
+
+        $oAuthAccount->setAccessToken($this->crypt->encrypt($tokens->getToken()));
+        $oAuthAccount->setRefreshToken($refreshToken ? $this->crypt->encrypt($refreshToken) : null);
+        $oAuthAccount->setExpiresAt(
+            $tokens->getExpires() !== null ? DateTime::fromTimestamp($tokens->getExpires()) : null
+        );
+    }
+
+    private function clearTokens(OAuthAccount $oAuthAccount): void
+    {
+        $oAuthAccount->setAccessToken(null);
+        $oAuthAccount->setRefreshToken(null);
+        $oAuthAccount->setExpiresAt(null);
+
+        $this->entityManager->saveEntity($oAuthAccount);
+    }
+
+    /**
+     * @throws Conflict
+     */
+    private function assertNotConnectedElsewhere(string $msUserId, Office365Account $account): void
+    {
+        $other = $this->entityManager
+            ->getRDBRepository(Office365Account::ENTITY_TYPE)
+            ->where([
+                'msUserId' => $msUserId,
+                'id!=' => $account->getId(),
+                'status!=' => Office365Account::STATUS_DISCONNECTED,
+            ])
+            ->findOne();
+
+        if ($other) {
+            if ($account->getOAuthAccountId()) {
+                /** @var ?OAuthAccount $oAuthAccount */
+                $oAuthAccount = $this->entityManager
+                    ->getEntityById(OAuthAccount::ENTITY_TYPE, $account->getOAuthAccountId());
+
+                if ($oAuthAccount) {
+                    $this->clearTokens($oAuthAccount);
+                }
+            }
+
+            throw new Conflict("This Microsoft 365 account is already connected to another EspoCRM user.");
+        }
+    }
+
+    private function resetMappings(Office365Account $account): void
+    {
+        $delete = $this->entityManager->getQueryBuilder()
+            ->delete()
+            ->from(Office365SyncLink::ENTITY_TYPE)
+            ->where(['office365AccountId' => $account->getId()])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($delete);
+
+        $account->resetSyncState();
+        $account->set('contactFolderId', null);
+    }
+}

@@ -1,0 +1,69 @@
+[
+    {
+        "label": "Features",
+        "rows": [
+            [
+                {
+                    "name": "office365AllowedFeatures"
+                },
+                {
+                    "name": "office365CalendarEntityTypes"
+                }
+            ]
+        ]
+    },
+    {
+        "label": "Mail",
+        "rows": [
+            [
+                {
+                    "name": "office365MailFolders"
+                },
+                {
+                    "name": "office365MailInitialDays"
+                }
+            ],
+            [
+                {
+                    "name": "office365MaxMessagesPerRun"
+                },
+                false
+            ]
+        ]
+    },
+    {
+        "label": "Calendar",
+        "rows": [
+            [
+                {
+                    "name": "office365CalendarPastDays"
+                },
+                {
+                    "name": "office365CalendarFutureDays"
+                }
+            ]
+        ]
+    },
+    {
+        "label": "Contacts",
+        "rows": [
+            [
+                {
+                    "name": "office365ContactFolderName"
+                },
+                false
+            ]
+        ]
+    },
+    {
+        "label": "Sign-in",
+        "rows": [
+            [
+                {
+                    "name": "office365SsoTenantRestriction"
+                },
+                false
+            ]
+        ]
+    }
+]

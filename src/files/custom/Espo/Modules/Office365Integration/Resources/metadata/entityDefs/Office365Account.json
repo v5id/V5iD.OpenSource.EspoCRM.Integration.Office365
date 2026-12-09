@@ -1,0 +1,166 @@
+{
+    "fields": {
+        "name": {
+            "type": "varchar",
+            "required": true,
+            "readOnly": true
+        },
+        "user": {
+            "type": "link",
+            "required": true,
+            "readOnly": true
+        },
+        "status": {
+            "type": "enum",
+            "options": [
+                "Disconnected",
+                "Connected",
+                "Error"
+            ],
+            "default": "Disconnected",
+            "style": {
+                "Connected": "success",
+                "Error": "danger"
+            },
+            "readOnly": true,
+            "displayAsLabel": true
+        },
+        "oAuthAccount": {
+            "type": "link",
+            "readOnly": true
+        },
+        "emailAccount": {
+            "type": "link",
+            "readOnly": true
+        },
+        "msUserId": {
+            "type": "varchar",
+            "maxLength": 64,
+            "readOnly": true
+        },
+        "msEmail": {
+            "type": "varchar",
+            "maxLength": 255,
+            "readOnly": true
+        },
+        "msDisplayName": {
+            "type": "varchar",
+            "maxLength": 255,
+            "readOnly": true
+        },
+        "syncMail": {
+            "type": "bool"
+        },
+        "syncCalendar": {
+            "type": "bool"
+        },
+        "syncContacts": {
+            "type": "bool"
+        },
+        "mailFetchSince": {
+            "type": "date"
+        },
+        "contactFolderId": {
+            "type": "varchar",
+            "maxLength": 255,
+            "readOnly": true
+        },
+        "syncState": {
+            "type": "jsonObject",
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
+        },
+        "connectedAt": {
+            "type": "datetime",
+            "readOnly": true
+        },
+        "lastSyncAt": {
+            "type": "datetime",
+            "readOnly": true
+        },
+        "lastError": {
+            "type": "text",
+            "readOnly": true
+        },
+        "errorCount": {
+            "type": "int",
+            "default": 0,
+            "readOnly": true
+        },
+        "syncLockedUntil": {
+            "type": "datetime",
+            "readOnly": true,
+            "layoutAvailabilityList": []
+        },
+        "authStateHash": {
+            "type": "varchar",
+            "maxLength": 64,
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
+        },
+        "authVerifier": {
+            "type": "password",
+            "dbType": "text",
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
+        },
+        "authStartedAt": {
+            "type": "datetime",
+            "readOnly": true,
+            "layoutAvailabilityList": []
+        },
+        "createdAt": {
+            "type": "datetime",
+            "readOnly": true
+        },
+        "modifiedAt": {
+            "type": "datetime",
+            "readOnly": true
+        }
+    },
+    "links": {
+        "user": {
+            "type": "belongsTo",
+            "entity": "User"
+        },
+        "oAuthAccount": {
+            "type": "belongsTo",
+            "entity": "OAuthAccount"
+        },
+        "emailAccount": {
+            "type": "belongsTo",
+            "entity": "EmailAccount"
+        },
+        "syncLinks": {
+            "type": "hasMany",
+            "entity": "Office365SyncLink",
+            "foreign": "office365Account"
+        }
+    },
+    "collection": {
+        "orderBy": "name",
+        "order": "asc"
+    },
+    "indexes": {
+        "userId": {
+            "unique": true,
+            "columns": [
+                "userId",
+                "deleted"
+            ]
+        },
+        "msUserId": {
+            "columns": [
+                "msUserId"
+            ]
+        },
+        "status": {
+            "columns": [
+                "status"
+            ]
+        }
+    }
+}

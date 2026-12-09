@@ -1,0 +1,42 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Espo\Modules\Office365Integration\Api;
+
+use Espo\Core\Api\Action;
+use Espo\Core\Api\Request;
+use Espo\Core\Api\Response;
+use Espo\Core\Api\ResponseComposer;
+use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\AccountService;
+use Espo\Modules\Office365Integration\Account\SettingsService;
+
+/**
+ * PUT Office365/account – update the current user's sync settings.
+ */
+class PutAccount implements Action
+{
+    public function __construct(
+        private User $user,
+        private AccountService $accountService,
+        private SettingsService $settingsService,
+    ) {}
+
+    public function process(Request $request): Response
+    {
+        $account = $this->settingsService->update($this->user, $request->getParsedBody());
+
+        if ($account->isConnected()) {
+            $this->settingsService->scheduleSync($account);
+        }
+
+        return ResponseComposer::json($this->accountService->toClientData($account));
+    }
+}

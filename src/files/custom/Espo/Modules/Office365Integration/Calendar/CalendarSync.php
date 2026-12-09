@@ -1,0 +1,585 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Espo\Modules\Office365Integration\Calendar;
+
+use DateInterval;
+use DateTimeImmutable;
+use DateTimeZone;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Log;
+use Espo\Entities\Preferences;
+use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
+use Espo\Modules\Office365Integration\Graph\GraphClient;
+use Espo\Modules\Office365Integration\Graph\GraphException;
+use Espo\Modules\Office365Integration\Office365Config;
+use Espo\Modules\Office365Integration\Sync\LinkRepository;
+use Espo\Modules\Office365Integration\Sync\WriteOptions;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\Modules\Office365Integration\Util\AddressBook;
+
+/**
+ * Two-way sync between EspoCRM Meetings/Calls and the user's default Outlook calendar.
+ *
+ * - EspoCRM -> Outlook: records assigned to the user (queued by hooks), pushed without attendees so Exchange
+ *   sends no duplicate invitations.
+ * - Outlook -> EspoCRM: calendarView delta over a rolling window; recurring series arrive as occurrences.
+ *   Events are de-duplicated across users by iCalUId, so a meeting several users attend becomes one record.
+ */
+class CalendarSync
+{
+    public const STATE_KEY = 'calendar';
+
+    /** Extended property tagging events created by EspoCRM (diagnostics / recovery). */
+    public const EXTENDED_PROPERTY_ID = 'String {b2a8e3c0-54f0-4c6c-a8ad-d12fa36c44df} Name EspoCRMRecord';
+
+    private const PUSH_BATCH = 200;
+    private const PULL_BUDGET = 500;
+    private const PAGE_SIZE = 50;
+    private const MAX_PARTICIPANTS = 25;
+
+    public function __construct(
+        private EntityManager $entityManager,
+        private LinkRepository $linkRepository,
+        private Office365Config $config,
+        private Config $espoConfig,
+        private AddressBook $addressBook,
+        private Log $log,
+    ) {}
+
+    public function push(Office365Account $account, GraphClient $client): int
+    {
+        $count = 0;
+
+        foreach ($this->linkRepository->findPending(
+            $account->getId(),
+            Office365SyncLink::RESOURCE_CALENDAR,
+            self::PUSH_BATCH
+        ) as $link) {
+            try {
+                $this->pushLink($account, $client, $link);
+                $count++;
+            } catch (GraphException|MappingException $e) {
+                if ($e instanceof GraphException && $e->isFatalForRun()) {
+                    throw $e;
+                }
+
+                $this->log->warning("Office365: calendar push failed for link {$link->getId()}: {$e->getMessage()}");
+                $this->linkRepository->markError($link, $e->getMessage());
+            }
+        }
+
+        return $count;
+    }
+
+    private function pushLink(Office365Account $account, GraphClient $client, Office365SyncLink $link): void
+    {
+        $entity = $link->getPendingAction() === Office365SyncLink::ACTION_DELETE ? null :
+            $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
+
+        if (!$entity) {
+            $this->deleteRemote($client, $link);
+            $this->linkRepository->remove($link);
+
+            return;
+        }
+
+        if (!$link->isPushable()) {
+            $this->linkRepository->markSynced($link, $link->getRemoteId(), $link->getRemoteChangeKey());
+
+            return;
+        }
+
+        $attributes = $this->getAttributes($entity);
+        $payload = EventMapper::toGraphEvent($attributes, $this->getUserTimeZone($account));
+        $descriptionHash = self::hashDescription($attributes['description'] ?? null);
+
+        $result = null;
+        $remoteId = $link->getRemoteId();
+
+        if ($remoteId) {
+            $patch = $payload;
+
+            // Do not replace a rich Outlook body (e.g. Teams join details) unless the description really changed.
+            if ($descriptionHash === $link->get('descriptionHash')) {
+                unset($patch['body']);
+            }
+
+            try {
+                $result = $client->patch('/me/events/' . rawurlencode($remoteId), $patch);
+            } catch (GraphException $e) {
+                if (!$e->isNotFound()) {
+                    throw $e;
+                }
+
+                // Deleted in Outlook while changed in EspoCRM: EspoCRM wins, recreate.
+                $result = null;
+            }
+        }
+
+        if (!$result) {
+            $payload['transactionId'] = $link->getId();
+            $payload['singleValueExtendedProperties'] = [[
+                'id' => self::EXTENDED_PROPERTY_ID,
+                'value' => $entity->getEntityType() . ':' . $entity->getId(),
+            ]];
+
+            $result = $client->post('/me/events', $payload);
+        }
+
+        $link->set('descriptionHash', $descriptionHash);
+
+        $this->linkRepository->markSynced(
+            $link,
+            (string) ($result['id'] ?? $remoteId),
+            isset($result['changeKey']) ? (string) $result['changeKey'] : null
+        );
+    }
+
+    private function deleteRemote(GraphClient $client, Office365SyncLink $link): void
+    {
+        if (!$link->getRemoteId() || !$link->isPushable()) {
+            return;
+        }
+
+        try {
+            $client->delete('/me/events/' . rawurlencode($link->getRemoteId()));
+        } catch (GraphException $e) {
+            if (!$e->isNotFound()) {
+                throw $e;
+            }
+        }
+    }
+
+    public function pull(Office365Account $account, GraphClient $client): int
+    {
+        $state = $account->getSyncState(self::STATE_KEY);
+
+        if ($this->needsReanchor($state)) {
+            $state = [];
+        }
+
+        $url = $state['nextLink'] ?? $state['deltaLink'] ?? null;
+        $query = [];
+
+        if (!$url) {
+            $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+            $start = $now->sub(new DateInterval('P' . $this->config->getCalendarPastDays() . 'D'));
+            $end = $now->add(new DateInterval('P' . $this->config->getCalendarFutureDays() . 'D'));
+
+            $state = [
+                'windowStart' => $start->format('Y-m-d H:i:s'),
+                'windowEnd' => $end->format('Y-m-d H:i:s'),
+            ];
+
+            $url = '/me/calendarView/delta';
+            $query = [
+                'startDateTime' => $start->format('Y-m-d\TH:i:s\Z'),
+                'endDateTime' => $end->format('Y-m-d\TH:i:s\Z'),
+            ];
+        }
+
+        $headers = ['Prefer' => 'outlook.timezone="UTC", odata.maxpagesize=' . self::PAGE_SIZE];
+        $processed = 0;
+
+        while ($processed < self::PULL_BUDGET) {
+            try {
+                $page = $client->get($url, $query, $headers);
+            } catch (GraphException $e) {
+                if ($e->isSyncStateInvalid()) {
+                    $account->setSyncState(self::STATE_KEY, null);
+                    $this->entityManager->saveEntity($account);
+
+                    return $processed;
+                }
+
+                throw $e;
+            }
+
+            $query = [];
+
+            foreach ($page['value'] ?? [] as $event) {
+                if (!is_array($event)) {
+                    continue;
+                }
+
+                try {
+                    $this->processRemote($account, $event, $state);
+                } catch (MappingException $e) {
+                    $this->log->warning("Office365: skipped event {$event['id']}: {$e->getMessage()}");
+                }
+
+                $processed++;
+            }
+
+            if (!empty($page['@odata.nextLink'])) {
+                $url = (string) $page['@odata.nextLink'];
+                $account->setSyncState(self::STATE_KEY, ['nextLink' => $url] + $state);
+                $this->entityManager->saveEntity($account);
+
+                continue;
+            }
+
+            if (!empty($page['@odata.deltaLink'])) {
+                $state['deltaLink'] = (string) $page['@odata.deltaLink'];
+                unset($state['nextLink']);
+
+                $account->setSyncState(self::STATE_KEY, $state);
+                $this->entityManager->saveEntity($account);
+            }
+
+            break;
+        }
+
+        return $processed;
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     * @param array<string, mixed> $state
+     */
+    private function processRemote(Office365Account $account, array $event, array $state): void
+    {
+        $remoteId = (string) ($event['id'] ?? '');
+
+        if ($remoteId === '') {
+            return;
+        }
+
+        $link = $this->linkRepository->findByRemoteId($account->getId(), Office365SyncLink::RESOURCE_CALENDAR, $remoteId);
+
+        if (isset($event['@removed'])) {
+            if ($link) {
+                $this->handleRemoteDelete($account, $link);
+            }
+
+            return;
+        }
+
+        if (($event['type'] ?? null) === 'seriesMaster') {
+            return;
+        }
+
+        if ($link) {
+            $this->handleRemoteUpdate($account, $link, $event);
+
+            return;
+        }
+
+        if (!empty($event['isCancelled'])) {
+            return;
+        }
+
+        $end = EventMapper::endUtc($event);
+
+        if ($end !== null && isset($state['windowStart']) && $end < $state['windowStart']) {
+            return;
+        }
+
+        $this->handleRemoteCreate($account, $event);
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     */
+    private function handleRemoteUpdate(Office365Account $account, Office365SyncLink $link, array $event): void
+    {
+        $changeKey = isset($event['changeKey']) ? (string) $event['changeKey'] : null;
+
+        // Our own write coming back, or a record with a local change waiting to be pushed (EspoCRM wins).
+        if (
+            ($changeKey !== null && $changeKey === $link->getRemoteChangeKey()) ||
+            $link->getPendingAction() !== Office365SyncLink::ACTION_NONE
+        ) {
+            return;
+        }
+
+        $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
+
+        if (!$entity) {
+            $this->linkRepository->remove($link);
+
+            return;
+        }
+
+        $attributes = EventMapper::toEspoAttributes($event);
+
+        $this->apply($entity, $attributes);
+        $this->entityManager->saveEntity($entity, WriteOptions::forUser($account->getUserId()));
+
+        // The user may have accepted or declined in Outlook.
+        if (isset($event['responseStatus']) && $entity->getEntityType() === 'Meeting') {
+            $relation = $this->entityManager->getRDBRepository('Meeting')->getRelation($entity, 'users');
+
+            if ($relation->isRelatedById($account->getUserId())) {
+                $relation->updateColumnsById($account->getUserId(), ['status' => $this->mapResponse($event)]);
+            }
+        }
+
+        $link->set('remoteIsOrganizer', !empty($event['isOrganizer']));
+        $link->set('descriptionHash', self::hashDescription($attributes['description'] ?? null));
+        $this->linkRepository->markSynced($link, $link->getRemoteId(), $changeKey);
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     */
+    private function handleRemoteCreate(Office365Account $account, array $event): void
+    {
+        $attributes = EventMapper::toEspoAttributes($event);
+        $isOrganizer = !empty($event['isOrganizer']);
+        $userId = $account->getUserId();
+
+        $entity = null;
+
+        if (!empty($attributes['uid'])) {
+            $entity = $this->entityManager
+                ->getRDBRepository('Meeting')
+                ->where(['uid' => $attributes['uid']])
+                ->findOne();
+        }
+
+        if ($entity) {
+            $existing = $this->linkRepository->findForTarget($account->getId(), 'Meeting', $entity->getId());
+
+            if ($existing) {
+                // The event was recreated in Outlook (new ID); follow it.
+                $existing->set('remoteIsOrganizer', $isOrganizer);
+                $existing->set('descriptionHash', self::hashDescription($attributes['description'] ?? null));
+                $this->linkRepository->markSynced($existing, (string) $event['id'], $event['changeKey'] ?? null);
+
+                return;
+            }
+
+            if ($isOrganizer) {
+                $this->apply($entity, $attributes);
+                $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
+            }
+        } else {
+            $entity = $this->entityManager->getNewEntity('Meeting');
+
+            $this->apply($entity, $attributes);
+
+            $entity->set([
+                'assignedUserId' => $userId,
+                'status' => $attributes['status'] ?? 'Planned',
+            ]);
+
+            $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId, true));
+
+            $this->relateParticipants($entity, EventMapper::participantAddresses($event, $account->getMsEmail()));
+        }
+
+        $relation = $this->entityManager->getRDBRepository('Meeting')->getRelation($entity, 'users');
+        $response = ['status' => $this->mapResponse($event)];
+
+        // EspoCRM may already have added the assigned user as an attendee on save.
+        if ($relation->isRelatedById($userId)) {
+            $relation->updateColumnsById($userId, $response);
+        } else {
+            $relation->relateById($userId, $response);
+        }
+
+        $link = $this->linkRepository->create(
+            $account->getId(),
+            Office365SyncLink::RESOURCE_CALENDAR,
+            'Meeting',
+            $entity->getId(),
+            Office365SyncLink::ORIGIN_OFFICE365
+        );
+
+        $link->set('remoteIsOrganizer', $isOrganizer);
+        $link->set('descriptionHash', self::hashDescription($entity->get('description')));
+        $this->linkRepository->markSynced($link, (string) $event['id'], $event['changeKey'] ?? null);
+    }
+
+    private function handleRemoteDelete(Office365Account $account, Office365SyncLink $link): void
+    {
+        $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
+
+        $this->linkRepository->remove($link);
+
+        if (!$entity) {
+            return;
+        }
+
+        $canDelete = $link->getOrigin() === Office365SyncLink::ORIGIN_OFFICE365 &&
+            $this->linkRepository->countForTarget($entity->getEntityType(), $entity->getId()) === 0;
+
+        if ($canDelete) {
+            // Created from Outlook and nobody else syncs it: mirror the deletion.
+            $this->entityManager->removeEntity($entity, WriteOptions::forUser($account->getUserId()));
+
+            return;
+        }
+
+        // Records that originated in EspoCRM are never deleted from Outlook; only this user's copy goes away.
+        if ($link->getOrigin() === Office365SyncLink::ORIGIN_OFFICE365) {
+            $this->entityManager
+                ->getRDBRepository($entity->getEntityType())
+                ->getRelation($entity, 'users')
+                ->unrelateById($account->getUserId());
+        }
+    }
+
+    /**
+     * Queue the user's upcoming and recent records (used when calendar sync is switched on).
+     */
+    public function queueExisting(Office365Account $account): int
+    {
+        $threshold = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+            ->sub(new DateInterval('P' . $this->config->getCalendarPastDays() . 'D'))
+            ->format('Y-m-d H:i:s');
+
+        $count = 0;
+
+        foreach ($this->config->getCalendarEntityTypes() as $entityType) {
+            $collection = $this->entityManager
+                ->getRDBRepository($entityType)
+                ->select(['id'])
+                ->where([
+                    'assignedUserId' => $account->getUserId(),
+                    'dateEnd>=' => $threshold,
+                ])
+                ->limit(0, 2000)
+                ->find();
+
+            foreach ($collection as $entity) {
+                if ($this->linkRepository->findForTarget($account->getId(), $entityType, $entity->getId())) {
+                    continue;
+                }
+
+                $this->linkRepository->create(
+                    $account->getId(),
+                    Office365SyncLink::RESOURCE_CALENDAR,
+                    $entityType,
+                    $entity->getId(),
+                    Office365SyncLink::ORIGIN_ESPO,
+                    Office365SyncLink::ACTION_PUSH
+                );
+
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     */
+    private function needsReanchor(array $state): bool
+    {
+        if (empty($state['windowEnd']) || !empty($state['nextLink'])) {
+            return false;
+        }
+
+        $remaining = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+            ->add(new DateInterval('P' . intdiv($this->config->getCalendarFutureDays(), 2) . 'D'))
+            ->format('Y-m-d H:i:s');
+
+        // Half of the future window used up: start a new round so new dates come into range.
+        return $state['windowEnd'] < $remaining;
+    }
+
+    /**
+     * @param array<string, mixed> $attributes
+     */
+    private function apply(Entity $entity, array $attributes): void
+    {
+        foreach ($attributes as $name => $value) {
+            if ($entity->hasAttribute($name)) {
+                $entity->set($name, $value);
+            }
+        }
+
+        // Calls have no all-day mode.
+        if (!$entity->hasAttribute('isAllDay') && !empty($attributes['isAllDay'])) {
+            $entity->set('dateStart', $attributes['dateStartDate'] . ' 00:00:00');
+            $entity->set('dateEnd', $attributes['dateEndDate'] . ' 23:59:00');
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function getAttributes(Entity $entity): array
+    {
+        $data = [];
+
+        foreach (['name', 'description', 'isAllDay', 'dateStart', 'dateEnd', 'dateStartDate', 'dateEndDate'] as $name) {
+            if ($entity->hasAttribute($name)) {
+                $data[$name] = $entity->get($name);
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param string[] $addresses
+     */
+    private function relateParticipants(Entity $entity, array $addresses): void
+    {
+        $meetingRepository = $this->entityManager->getRDBRepository($entity->getEntityType());
+
+        foreach (array_slice($addresses, 0, self::MAX_PARTICIPANTS) as $address) {
+            foreach (['User' => 'users', 'Contact' => 'contacts', 'Lead' => 'leads'] as $type => $relationName) {
+                $participant = $this->addressBook->findByEmail($type, $address);
+
+                if (!$participant) {
+                    continue;
+                }
+
+                $relation = $meetingRepository->getRelation($entity, $relationName);
+
+                if (!$relation->isRelatedById($participant->getId())) {
+                    $relation->relateById($participant->getId());
+                }
+
+                break;
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     */
+    private function mapResponse(array $event): string
+    {
+        if (!empty($event['isOrganizer'])) {
+            return 'Accepted';
+        }
+
+        return match ($event['responseStatus']['response'] ?? null) {
+            'accepted', 'organizer' => 'Accepted',
+            'tentativelyAccepted' => 'Tentative',
+            'declined' => 'Declined',
+            default => 'None',
+        };
+    }
+
+    public static function hashDescription(mixed $description): string
+    {
+        return sha1(trim((string) $description));
+    }
+
+    private function getUserTimeZone(Office365Account $account): string
+    {
+        /** @var ?Preferences $preferences */
+        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $account->getUserId());
+
+        $zone = $preferences?->getTimeZone() ?: $this->espoConfig->get('timeZone') ?: 'UTC';
+
+        return (string) $zone;
+    }
+}

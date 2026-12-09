@@ -1,0 +1,209 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Espo\Modules\Office365Integration\Sync;
+
+use DateInterval;
+use DateTimeImmutable;
+use DateTimeZone;
+use Espo\Core\Utils\Log;
+use Espo\Modules\Office365Integration\Account\AccountService;
+use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
+use Espo\Modules\Office365Integration\Office365Config;
+use Espo\ORM\Entity;
+use Throwable;
+
+/**
+ * Called from entity hooks. Only records what must be pushed; the scheduled job does the Graph calls, so saving a
+ * record in EspoCRM never waits on (or fails because of) Microsoft 365.
+ */
+class ChangeTracker
+{
+    private const CALENDAR_FIELDS = [
+        'name', 'description', 'dateStart', 'dateEnd', 'dateStartDate', 'dateEndDate', 'isAllDay', 'status',
+        'assignedUserId', 'joinUrl',
+    ];
+
+    private const CONTACT_FIELDS = [
+        'salutationName', 'firstName', 'middleName', 'lastName', 'title', 'emailAddress', 'emailAddressData',
+        'phoneNumber', 'phoneNumberData', 'addressStreet', 'addressCity', 'addressState', 'addressCountry',
+        'addressPostalCode', 'accountId', 'assignedUserId',
+    ];
+
+    public function __construct(
+        private AccountService $accountService,
+        private LinkRepository $linkRepository,
+        private Office365Config $config,
+        private Log $log,
+    ) {}
+
+    public function trackCalendarSave(Entity $entity, bool $fromSync): void
+    {
+        if ($fromSync || !$this->isEnabled()) {
+            return;
+        }
+
+        if (!in_array($entity->getEntityType(), $this->config->getCalendarEntityTypes(), true)) {
+            return;
+        }
+
+        if (!$entity->isNew() && !$this->anyChanged($entity, self::CALENDAR_FIELDS)) {
+            return;
+        }
+
+        $this->safely(function () use ($entity) {
+            $this->trackSave(
+                $entity,
+                Office365SyncLink::RESOURCE_CALENDAR,
+                fn (Office365Account $a) => $a->syncCalendar() && $this->isCalendarRecent($entity)
+            );
+        });
+    }
+
+    public function trackContactSave(Entity $entity, bool $fromSync): void
+    {
+        if ($fromSync || !$this->isEnabled()) {
+            return;
+        }
+
+        if (!$entity->isNew() && !$this->anyChanged($entity, self::CONTACT_FIELDS)) {
+            return;
+        }
+
+        $this->safely(function () use ($entity) {
+            $this->trackSave(
+                $entity,
+                Office365SyncLink::RESOURCE_CONTACTS,
+                fn (Office365Account $a) => $a->syncContacts()
+            );
+        });
+    }
+
+    public function trackRemove(Entity $entity, bool $fromSync): void
+    {
+        if ($fromSync || !$this->isEnabled()) {
+            return;
+        }
+
+        $this->safely(function () use ($entity) {
+            foreach ($this->linkRepository->findAllForTarget($entity->getEntityType(), $entity->getId()) as $link) {
+                if ($link->isPushable() && $link->getRemoteId()) {
+                    $this->linkRepository->markPending($link, Office365SyncLink::ACTION_DELETE);
+
+                    continue;
+                }
+
+                $this->linkRepository->remove($link);
+            }
+        });
+    }
+
+    /**
+     * @param callable(Office365Account): bool $isWanted
+     */
+    private function trackSave(Entity $entity, string $resource, callable $isWanted): void
+    {
+        $assignedUserId = $entity->get('assignedUserId');
+
+        $assignedAccount = $assignedUserId ?
+            $this->accountService->findConnectedByUserId($assignedUserId) : null;
+
+        if ($assignedAccount && !$isWanted($assignedAccount)) {
+            $assignedAccount = null;
+        }
+
+        $hasAssignedLink = false;
+
+        foreach ($this->linkRepository->findAllForTarget($entity->getEntityType(), $entity->getId()) as $link) {
+            $isAssignedLink = $assignedAccount && $link->getAccountId() === $assignedAccount->getId();
+
+            if ($isAssignedLink) {
+                $hasAssignedLink = true;
+            }
+
+            // Reassigned away from the user who received the EspoCRM-created copy: remove that copy.
+            if (!$isAssignedLink && $link->getOrigin() === Office365SyncLink::ORIGIN_ESPO) {
+                if ($link->getRemoteId()) {
+                    $this->linkRepository->markPending($link, Office365SyncLink::ACTION_DELETE);
+                } else {
+                    $this->linkRepository->remove($link);
+                }
+
+                continue;
+            }
+
+            if ($link->isPushable() && $link->getPendingAction() !== Office365SyncLink::ACTION_DELETE) {
+                $this->linkRepository->markPending($link, Office365SyncLink::ACTION_PUSH);
+            }
+        }
+
+        if ($assignedAccount && !$hasAssignedLink) {
+            $this->linkRepository->create(
+                $assignedAccount->getId(),
+                $resource,
+                $entity->getEntityType(),
+                $entity->getId(),
+                Office365SyncLink::ORIGIN_ESPO,
+                Office365SyncLink::ACTION_PUSH
+            );
+        }
+    }
+
+    private function isCalendarRecent(Entity $entity): bool
+    {
+        $end = $entity->get('dateEnd') ?? $entity->get('dateStart');
+
+        if (!$end && $entity->get('dateEndDate')) {
+            $end = $entity->get('dateEndDate') . ' 23:59:59';
+        }
+
+        if (!is_string($end) || $end === '') {
+            return false;
+        }
+
+        $threshold = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+            ->sub(new DateInterval('P' . $this->config->getCalendarPastDays() . 'D'))
+            ->format('Y-m-d H:i:s');
+
+        return $end >= $threshold;
+    }
+
+    /**
+     * @param string[] $fields
+     */
+    private function anyChanged(Entity $entity, array $fields): bool
+    {
+        foreach ($fields as $field) {
+            if ($entity->hasAttribute($field) && $entity->isAttributeChanged($field)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isEnabled(): bool
+    {
+        return $this->config->getProviderId() !== null;
+    }
+
+    /**
+     * Tracking must never break saving a record in EspoCRM.
+     */
+    private function safely(callable $fn): void
+    {
+        try {
+            $fn();
+        } catch (Throwable $e) {
+            $this->log->error("Office365: change tracking failed: " . $e->getMessage());
+        }
+    }
+}
