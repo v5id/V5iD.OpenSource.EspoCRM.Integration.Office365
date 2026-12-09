@@ -43,7 +43,7 @@ define('office365-integration:views/admin/provision-modal', ['views/modal'], (Mo
 
             <div class="checkbox">
                 <label>
-                    <input type="checkbox" data-name="ssoCreateUser">
+                    <input type="checkbox" data-name="ssoCreateUser" {{#if ssoCreateUser}}checked{{/if}}>
                     {{translate 'Create users on first sign-in' scope='Office365'}}
                 </label>
             </div>
@@ -66,6 +66,7 @@ define('office365-integration:views/admin/provision-modal', ['views/modal'], (Mo
                 clientId: status.clientId || '',
                 hasClientSecret: !!status.hasClientSecret,
                 ssoConfigured: !!status.ssoConfigured,
+                ssoCreateUser: !!status.ssoCreateUser,
             };
         }
 

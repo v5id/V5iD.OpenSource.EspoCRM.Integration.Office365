@@ -36,6 +36,19 @@ class ProvisionService
 {
     public const SCHEDULED_JOB = 'Office365Sync';
 
+    /**
+     * Sign-in policy defaults, written only when Microsoft sign-in is first configured for an app registration.
+     */
+    private const SSO_POLICY_DEFAULTS = [
+        'oidcScopes' => ['profile', 'email'],
+        'oidcUsernameClaim' => 'preferred_username',
+        'oidcSync' => false,
+        'oidcFallback' => true,
+        'oidcAllowAdminUser' => false,
+        'oidcAuthorizationPrompt' => 'select_account',
+        'office365SsoTenantRestriction' => true,
+    ];
+
     public function __construct(
         private EntityManager $entityManager,
         private Config $config,
@@ -74,6 +87,7 @@ class ProvisionService
             'scopes' => Office365Config::SCOPES,
             'ssoConfigured' => $clientId !== null &&
                 strcasecmp((string) $this->config->get('oidcClientId'), $clientId) === 0,
+            'ssoCreateUser' => (bool) $this->config->get('oidcCreateUser'),
             'authenticationMethod' => $this->config->get('authenticationMethod'),
             'scheduledJobStatus' => $job?->get('status'),
             'scheduledJobId' => $job?->getId(),
@@ -185,6 +199,7 @@ class ProvisionService
             throw new BadRequest("Enter the client secret to configure Microsoft sign-in.");
         }
 
+        // Connection values: always derived from the tenant and the app registration.
         $params = [
             'oidcClientId' => $clientId,
             'oidcAuthorizationEndpoint' => $discovery['authorization_endpoint'],
@@ -192,18 +207,19 @@ class ProvisionService
             'oidcJwksEndpoint' => $discovery['jwks_uri'],
             'oidcUserInfoEndpoint' => null,
             'oidcJwtSignatureAlgorithmList' => ['RS256'],
-            'oidcScopes' => ['profile', 'email'],
-            'oidcUsernameClaim' => 'preferred_username',
-            'oidcCreateUser' => $createUser,
-            'oidcSync' => false,
-            'oidcFallback' => true,
-            'oidcAllowAdminUser' => false,
-            'oidcAuthorizationPrompt' => 'select_account',
             'oidcAuthorizationPkce' => true,
             'oidcLogoutUrl' => $discovery['end_session_endpoint'] !== '' ?
                 $discovery['end_session_endpoint'] . '?post_logout_redirect_uri={siteUrl}' : null,
-            'office365SsoTenantRestriction' => true,
+            'oidcCreateUser' => $createUser,
         ];
+
+        // Policy choices: safe defaults on first setup only. Re-running the setup for the same app registration
+        // keeps whatever the administrator chose since (e.g. allowing admins to sign in with Microsoft).
+        foreach (self::SSO_POLICY_DEFAULTS as $name => $default) {
+            if (!$sameApp || $this->config->get($name) === null) {
+                $params[$name] = $default;
+            }
+        }
 
         if ($clientSecret !== '') {
             $params['oidcClientSecret'] = $clientSecret;

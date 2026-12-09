@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1 – 2026-12-09
+
+- Fix: re-running **Configure Microsoft 365** with Microsoft sign-in ticked no longer resets sign-in policy settings
+  the administrator changed afterwards (**Allow OIDC login for admin users**, fallback login, user sync, username
+  claim, scopes, prompt, and the tenant restriction). The defaults are now written only when sign-in is first set up
+  for an app registration.
+- Fix: the **Create EspoCRM users on first sign-in** checkbox now shows the current setting, so re-running the setup
+  no longer switches automatic user creation off.
+
 ## 0.1.0 – 2026-12-09
 
 First release.
