@@ -48,6 +48,9 @@ class EmailAccountManager
             return null;
         }
 
+        // Use the user's own spelling of the address: EspoCRM matches From addresses to accounts case-sensitively.
+        $address = $this->addressBook->findEmail($user, $address) ?? $address;
+
         $emailAccount = null;
 
         if ($account->getEmailAccountId()) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 – 2026-12-09
+
+- Fix: the email composer showed no **From** address for users whose address has capital letters (typical for users
+  created by Microsoft sign-in), so saving an email failed with "Field: from, Validation: required". The managed
+  sending account now uses the user's own spelling of the address; EspoCRM matches these case-sensitively. Existing
+  connections are repaired on the next sync run.
+
 ## 0.1.1 – 2026-12-09
 
 - Fix: re-running **Configure Microsoft 365** with Microsoft sign-in ticked no longer resets sign-in policy settings

@@ -90,14 +90,23 @@ class AddressBook
 
     public function hasEmail(Person $entity, string $address): bool
     {
+        return $this->findEmail($entity, $address) !== null;
+    }
+
+    /**
+     * The entity's own spelling of an address, matched case-insensitively. EspoCRM compares addresses
+     * case-sensitively in places (e.g. the From list in the email composer), so callers should store this spelling.
+     */
+    public function findEmail(Person $entity, string $address): ?string
+    {
         $lower = strtolower($address);
 
         foreach ($entity->getEmailAddressGroup()->getAddressList() as $item) {
             if (strtolower($item) === $lower) {
-                return true;
+                return $item;
             }
         }
 
-        return false;
+        return null;
     }
 }
