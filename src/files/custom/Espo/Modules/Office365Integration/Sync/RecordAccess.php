@@ -46,6 +46,16 @@ class RecordAccess
         return $user !== null && $this->aclManager->checkEntityEdit($user, $this->prepare($entity));
     }
 
+    /**
+     * Whether the user may create records of the type at all (scope-level permission).
+     */
+    public function canCreate(string $userId, string $entityType): bool
+    {
+        $user = $this->user($userId);
+
+        return $user !== null && $this->aclManager->checkScope($user, $entityType, Table::ACTION_CREATE);
+    }
+
     public function canDelete(string $userId, Entity $entity): bool
     {
         $user = $this->user($userId);

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.16 – 2026-12-10
+
+Fixes from the post-0.1.15 review of PR #1.
+
+- Import: a new Outlook event or contact is imported only if the user may create meetings or contacts in EspoCRM
+  (scope-level create permission). Otherwise it is skipped, including when an existing match was rejected.
+- Calendar: when an all-day Outlook event updates a Call (Calls have no all-day mode), the start and end are written
+  only if the user may edit them, the same as every other field.
+- Connecting: storing a new sign-in state with its generation bump, and consuming the state with capture of the
+  resulting generation, each happen in one transaction under the account row lock. A disconnect or newer sign-in
+  between those steps could otherwise give a cancelled callback a current generation. The state's expiry and verifier
+  are read under the same lock.
+- Development: `composer.json` requires `zbateson/mail-mime-parser` (^3.0, the parser EspoCRM bundles) for the
+  standalone test setup.
+
 ## 0.1.15 – 2026-12-10
 
 Fixes from the post-0.1.14 review of PR #1.

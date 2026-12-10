@@ -392,6 +392,11 @@ class ContactSync
 
             $this->save($account, $entity, $mapped, false);
         } else {
+            if (!$this->recordAccess->canCreate($account->getUserId(), 'Contact')) {
+                // The user may not create contacts in EspoCRM: their Outlook contact is not imported.
+                return;
+            }
+
             $entity = $this->entityManager->getNewEntity('Contact');
             $entity->set('assignedUserId', $account->getUserId());
 

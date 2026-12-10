@@ -72,16 +72,9 @@ class ConnectService
         $state = Pkce::createState();
         $verifier = Pkce::createVerifier();
 
-        $account->set([
-            'authStateHash' => Pkce::hashState($state),
-            'authVerifier' => $this->crypt->encrypt($verifier),
-            'authStartedAt' => DateTime::createNow()->toString(),
-        ]);
-
-        $this->entityManager->saveEntity($account);
-
-        // A new sign-in supersedes any still in flight (see complete()).
-        $this->bumpGeneration($account->getId());
+        // Store the new state and advance the generation in one locked step: a new sign-in supersedes any still in
+        // flight (see complete()).
+        $this->storeState($account, Pkce::hashState($state), $this->crypt->encrypt($verifier));
 
         $params = [
             'client_id' => $provider->getClientId(),
@@ -126,13 +119,10 @@ class ConnectService
             throw new BadRequest("No authorization in progress.");
         }
 
-        $this->validateState($account, $state);
-
-        $verifier = $this->crypt->decrypt((string) $account->get('authVerifier'));
-
-        // State is single-use: consume it atomically, so two callbacks with the same state cannot both continue.
-        // The generation this attempt runs under is checked again before anything is stored.
-        $generation = $this->consumeState($account, $state);
+        // State is single-use: check and consume it, and capture the generation this attempt runs under, in one
+        // locked step, so neither a second callback nor a disconnect can slip in between. The generation is checked
+        // again before anything is stored.
+        [$generation, $verifier] = $this->consumeState($account, $state);
 
         $tokens = $this->exchangeCode($provider, $code, $verifier);
 
@@ -258,39 +248,92 @@ class ConnectService
     }
 
     /**
-     * Consume the sign-in state atomically and advance the generation.
-     *
-     * @return int The generation this sign-in attempt runs under.
-     * @throws BadRequest If the state was already used or cancelled.
+     * Store a new sign-in state and advance the generation, under the account row lock.
      */
-    private function consumeState(Office365Account $account, string $state): int
+    private function storeState(Office365Account $account, string $stateHash, string $encryptedVerifier): void
     {
-        $pdo = $this->entityManager->getPDO();
+        $startedAt = DateTime::createNow()->toString();
 
-        $consume = $pdo->prepare(
-            'UPDATE office365_account SET auth_state_hash = NULL, auth_verifier = NULL, auth_started_at = NULL, ' .
-            'auth_generation = auth_generation + 1 WHERE id = ? AND auth_state_hash = ?'
+        $generation = $this->entityManager->getTransactionManager()->run(
+            function () use ($account, $stateHash, $encryptedVerifier, $startedAt): int {
+                $generation = $this->lockGeneration($account->getId()) + 1;
+
+                $this->entityManager->getPDO()
+                    ->prepare(
+                        'UPDATE office365_account SET auth_state_hash = ?, auth_verifier = ?, auth_started_at = ?, ' .
+                        'auth_generation = ? WHERE id = ?'
+                    )
+                    ->execute([$stateHash, $encryptedVerifier, $startedAt, $generation, $account->getId()]);
+
+                return $generation;
+            }
         );
 
-        $consume->execute([$account->getId(), Pkce::hashState($state)]);
+        $this->setFetchedValues($account, [
+            'authStateHash' => $stateHash,
+            'authVerifier' => $encryptedVerifier,
+            'authStartedAt' => $startedAt,
+            'authGeneration' => $generation,
+        ]);
+    }
 
-        if ($consume->rowCount() !== 1) {
-            throw new BadRequest("No authorization in progress.");
-        }
+    /**
+     * Check and consume the sign-in state, under the account row lock: the state must match and not be expired; it is
+     * cleared and the generation advanced in the same transaction.
+     *
+     * @return array{int, string} The generation this sign-in attempt runs under, and the PKCE verifier.
+     * @throws BadRequest If no matching sign-in is in progress, or it expired.
+     */
+    private function consumeState(Office365Account $account, string $state): array
+    {
+        $result = $this->entityManager->getTransactionManager()->run(function () use ($account, $state): array {
+            $select = $this->entityManager->getPDO()->prepare(
+                'SELECT auth_state_hash, auth_verifier, auth_started_at, auth_generation ' .
+                'FROM office365_account WHERE id = ? FOR UPDATE'
+            );
 
-        $select = $pdo->prepare('SELECT auth_generation FROM office365_account WHERE id = ?');
-        $select->execute([$account->getId()]);
+            $select->execute([$account->getId()]);
+            $row = $select->fetch(\PDO::FETCH_ASSOC) ?: [];
 
-        foreach (['authStateHash', 'authVerifier', 'authStartedAt'] as $name) {
-            $account->set($name, null);
-            $account->setFetched($name, null);
-        }
+            $expected = (string) ($row['auth_state_hash'] ?? '');
+            $startedAt = $row['auth_started_at'] ?? null;
 
-        $generation = (int) $select->fetchColumn();
-        $account->set('authGeneration', $generation);
-        $account->setFetched('authGeneration', $generation);
+            if ($expected === '' || !$startedAt) {
+                throw new BadRequest("No authorization in progress.");
+            }
 
-        return $generation;
+            if (!hash_equals($expected, Pkce::hashState($state))) {
+                throw new BadRequest("State mismatch.");
+            }
+
+            if (
+                DateTime::fromString((string) $startedAt)
+                    ->addSeconds(self::STATE_TTL_SECONDS)
+                    ->isLessThan(DateTime::createNow())
+            ) {
+                throw new BadRequest("Authorization expired. Please try again.");
+            }
+
+            $generation = (int) $row['auth_generation'] + 1;
+
+            $this->entityManager->getPDO()
+                ->prepare(
+                    'UPDATE office365_account SET auth_state_hash = NULL, auth_verifier = NULL, ' .
+                    'auth_started_at = NULL, auth_generation = ? WHERE id = ?'
+                )
+                ->execute([$generation, $account->getId()]);
+
+            return [$generation, (string) $row['auth_verifier']];
+        });
+
+        $this->setFetchedValues($account, [
+            'authStateHash' => null,
+            'authVerifier' => null,
+            'authStartedAt' => null,
+            'authGeneration' => $result[0],
+        ]);
+
+        return [$result[0], $this->crypt->decrypt($result[1])];
     }
 
     private function bumpGeneration(string $accountId): void
@@ -298,6 +341,19 @@ class ConnectService
         $this->entityManager->getPDO()
             ->prepare('UPDATE office365_account SET auth_generation = auth_generation + 1 WHERE id = ?')
             ->execute([$accountId]);
+    }
+
+    /**
+     * Values written with SQL above: keep the entity in step, so a later save does not write them back.
+     *
+     * @param array<string, mixed> $values
+     */
+    private function setFetchedValues(Office365Account $account, array $values): void
+    {
+        foreach ($values as $name => $value) {
+            $account->set($name, $value);
+            $account->setFetched($name, $value);
+        }
     }
 
     /**
@@ -327,28 +383,6 @@ class ConnectService
         return $provider;
     }
 
-    /**
-     * @throws BadRequest
-     */
-    private function validateState(Office365Account $account, string $state): void
-    {
-        $expected = (string) $account->get('authStateHash');
-        $startedAt = $account->get('authStartedAt');
-
-        if ($expected === '' || !$startedAt) {
-            throw new BadRequest("No authorization in progress.");
-        }
-
-        if (!hash_equals($expected, Pkce::hashState($state))) {
-            throw new BadRequest("State mismatch.");
-        }
-
-        $started = DateTime::fromString($startedAt);
-
-        if ($started->addSeconds(self::STATE_TTL_SECONDS)->isLessThan(DateTime::createNow())) {
-            throw new BadRequest("Authorization expired. Please try again.");
-        }
-    }
 
     /**
      * @throws Error

@@ -520,6 +520,11 @@ class CalendarSync
                 $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
             }
         } else {
+            if (!$this->recordAccess->canCreate($userId, 'Meeting')) {
+                // The user may not create meetings in EspoCRM: their Outlook event is not imported.
+                return;
+            }
+
             $entity = $this->entityManager->getNewEntity('Meeting');
 
             $this->apply($entity, $attributes, $userId);
@@ -799,10 +804,16 @@ class CalendarSync
             }
         }
 
-        // Calls have no all-day mode.
+        // Calls have no all-day mode: an all-day event becomes a call over the whole days, subject to the same
+        // field restrictions as the loop above.
         if (!$entity->hasAttribute('isAllDay') && !empty($attributes['isAllDay'])) {
-            $entity->set('dateStart', $attributes['dateStartDate'] . ' 00:00:00');
-            $entity->set('dateEnd', $attributes['dateEndDate'] . ' 23:59:00');
+            if (!isset($forbidden['dateStart'])) {
+                $entity->set('dateStart', $attributes['dateStartDate'] . ' 00:00:00');
+            }
+
+            if (!isset($forbidden['dateEnd'])) {
+                $entity->set('dateEnd', $attributes['dateEndDate'] . ' 23:59:00');
+            }
         }
     }
 

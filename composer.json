@@ -11,7 +11,8 @@
     "require-dev": {
         "guzzlehttp/guzzle": "^7.8",
         "phpunit/phpunit": "^9.6 || ^10 || ^11",
-        "symfony/mailer": "^7.0"
+        "symfony/mailer": "^7.0",
+        "zbateson/mail-mime-parser": "^3.0"
     },
     "autoload-dev": {
         "psr-4": {
