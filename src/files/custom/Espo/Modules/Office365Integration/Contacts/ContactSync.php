@@ -356,8 +356,27 @@ class ContactSync
                     return;
                 }
 
-                $this->save($account, $entity, ContactMapper::fromGraph($contact), false);
-                $this->linkRepository->markSynced($link, $remoteId, $changeKey);
+                // Serialized with local saves: skipped if a CRM change is queued for the contact (EspoCRM wins),
+                // including one made after the check above. The contact is re-read under the lock.
+                $mapped = ContactMapper::fromGraph($contact);
+                $contactId = $entity->getId();
+
+                $written = $this->linkRepository->writeIncoming(
+                    'Contact',
+                    $contactId,
+                    $link,
+                    function () use ($account, $contactId, $mapped): void {
+                        $fresh = $this->entityManager->getEntityById('Contact', $contactId);
+
+                        if ($fresh) {
+                            $this->save($account, $fresh, $mapped, false);
+                        }
+                    }
+                );
+
+                if ($written) {
+                    $this->linkRepository->markSynced($link, $remoteId, $changeKey);
+                }
 
                 return;
             }
@@ -390,7 +409,21 @@ class ContactSync
                 return;
             }
 
-            $this->save($account, $entity, $mapped, false);
+            // Not over a CRM change queued for this contact by another user's sync link (EspoCRM wins).
+            $contactId = $entity->getId();
+
+            $this->linkRepository->writeIncoming(
+                'Contact',
+                $contactId,
+                null,
+                function () use ($account, $contactId, $mapped): void {
+                    $fresh = $this->entityManager->getEntityById('Contact', $contactId);
+
+                    if ($fresh) {
+                        $this->save($account, $fresh, $mapped, false);
+                    }
+                }
+            );
         } else {
             if (!$this->recordAccess->canCreate($account->getUserId(), 'Contact')) {
                 // The user may not create contacts in EspoCRM: their Outlook contact is not imported.

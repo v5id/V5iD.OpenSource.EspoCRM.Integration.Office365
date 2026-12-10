@@ -12,6 +12,7 @@ namespace Espo\Modules\Office365Integration\Hooks\Call;
 
 use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Hook\Hook\AfterSave;
+use Espo\Core\Hook\Hook\BeforeSave;
 use Espo\Modules\Office365Integration\Sync\ChangeTracker;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\ORM\Entity;
@@ -24,14 +25,21 @@ use Espo\ORM\Repository\Option\SaveOptions;
  * @implements AfterSave<Entity>
  * @implements AfterRemove<Entity>
  */
-class Office365Sync implements AfterSave, AfterRemove
+class Office365Sync implements BeforeSave, AfterSave, AfterRemove
 {
     public static int $order = 100;
 
     public function __construct(private ChangeTracker $changeTracker) {}
 
+    public function beforeSave(Entity $entity, SaveOptions $options): void
+    {
+        // Existing records: queue the push before the record is written (serializes with incoming writes).
+        $this->changeTracker->trackCalendarSave($entity, (bool) $options->get(WriteOptions::MARKER), true);
+    }
+
     public function afterSave(Entity $entity, SaveOptions $options): void
     {
+        // New records: after the write.
         $this->changeTracker->trackCalendarSave($entity, (bool) $options->get(WriteOptions::MARKER));
     }
 

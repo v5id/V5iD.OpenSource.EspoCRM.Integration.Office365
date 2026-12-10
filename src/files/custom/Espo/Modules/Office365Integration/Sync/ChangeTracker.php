@@ -45,9 +45,16 @@ class ChangeTracker
         private Log $log,
     ) {}
 
-    public function trackCalendarSave(Entity $entity, bool $fromSync): void
+    /**
+     * Queue the sync work for a saved calendar record.
+     *
+     * Called before the write for an existing record and after it for a new one ($beforeSave): queuing on the links
+     * before the record is written serializes the local save with an incoming write from Outlook (see
+     * LinkRepository::writeIncoming()). A new record has no links yet and needs its ID.
+     */
+    public function trackCalendarSave(Entity $entity, bool $fromSync, bool $beforeSave = false): void
     {
-        if ($fromSync || !$this->isEnabled()) {
+        if ($fromSync || !$this->isEnabled() || $beforeSave === $entity->isNew()) {
             return;
         }
 
@@ -68,9 +75,12 @@ class ChangeTracker
         });
     }
 
-    public function trackContactSave(Entity $entity, bool $fromSync): void
+    /**
+     * Queue the sync work for a saved contact; before the write for an existing one (see trackCalendarSave()).
+     */
+    public function trackContactSave(Entity $entity, bool $fromSync, bool $beforeSave = false): void
     {
-        if ($fromSync || !$this->isEnabled()) {
+        if ($fromSync || !$this->isEnabled() || $beforeSave === $entity->isNew()) {
             return;
         }
 

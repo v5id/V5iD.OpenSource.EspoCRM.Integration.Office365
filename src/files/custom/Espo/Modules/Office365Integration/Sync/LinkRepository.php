@@ -325,6 +325,60 @@ class LinkRepository
     }
 
     /**
+     * Run an incoming write (Outlook data into a CRM record) only while no local change is queued for the record,
+     * serialized with local saves.
+     *
+     * In one transaction the record's sync links are locked and checked: no link may have work queued (EspoCRM wins),
+     * and the given link must still be at the revision it was read with. Local saves queue their push on these rows
+     * before writing the record (ChangeTracker, beforeSave), so a local save that starts meanwhile waits for this
+     * transaction and then writes its own changes on top; one that started earlier is seen here and the incoming
+     * write is skipped. The write callback must load the record itself, inside, so it works on current data.
+     *
+     * @param callable(): void $write
+     * @return bool Whether the write ran.
+     */
+    public function writeIncoming(
+        string $targetType,
+        string $targetId,
+        ?Office365SyncLink $link,
+        callable $write,
+    ): bool {
+        return $this->entityManager->getTransactionManager()->run(
+            function () use ($targetType, $targetId, $link, $write): bool {
+                $select = $this->entityManager->getPDO()->prepare(
+                    'SELECT id, pending_action, local_revision FROM office365_sync_link ' .
+                    'WHERE target_type = ? AND target_id = ? AND deleted = 0 FOR UPDATE'
+                );
+
+                $select->execute([$targetType, $targetId]);
+                $linkFound = $link === null;
+
+                foreach ($select->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+                    if ((string) $row['pending_action'] !== Office365SyncLink::ACTION_NONE) {
+                        return false;
+                    }
+
+                    if ($link && $row['id'] === $link->getId()) {
+                        if ((int) $row['local_revision'] !== (int) $link->getFetched('localRevision')) {
+                            return false;
+                        }
+
+                        $linkFound = true;
+                    }
+                }
+
+                if (!$linkFound) {
+                    return false;
+                }
+
+                $write();
+
+                return true;
+            }
+        );
+    }
+
+    /**
      * The key identifying this link's create request, stored before the request is sent so it survives a lost
      * response. Retries of the same create reuse it.
      *

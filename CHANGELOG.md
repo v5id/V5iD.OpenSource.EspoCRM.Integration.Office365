@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.17 – 2026-12-10
+
+Fixes from the post-0.1.16 review of PR #1.
+
+- Incoming writes from Outlook are serialized with local saves, so a CRM edit always wins. The write runs in a
+  transaction that locks the record's sync links. It is skipped if any of them has work queued, or if this link's
+  revision changed, and it re-reads the record under the lock. Local saves of existing records now queue their push
+  in `beforeSave`, before the record is written, so a save made during an incoming write waits for it and writes its
+  own changes on top. This covers calendar updates, recurring-series updates, contact updates, and the writes into
+  existing records matched by iCalUId or email address. Previously a CRM edit saved after the sync's check was
+  overwritten by the older Outlook data, and then pushed with it.
+- Mail: the delta is no longer filtered by date. A filtered messages delta returns at most 5,000 messages, so a large
+  history import could stop short and still store a complete cursor. The import cut-off is now applied locally. Older
+  messages cost only their metadata and are capped at 2,000 per run, separately from the import budget. Cursors from
+  earlier versions are rebuilt once from the original cut-off; already imported messages are recognized by
+  Message-ID. After a cursor reset, the restart point advances only from a completed round, because pages arrive in
+  no particular order.
+
 ## 0.1.16 – 2026-12-10
 
 Fixes from the post-0.1.15 review of PR #1.

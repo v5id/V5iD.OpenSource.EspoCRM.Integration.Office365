@@ -43,6 +43,18 @@ class MailSync
 
     private const SELECT = 'id,internetMessageId,isDraft,receivedDateTime,sentDateTime,subject,from';
 
+    /**
+     * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
+     * receivedDateTime $filter, for which Graph returns at most 5,000 messages in total, so they are rebuilt once.
+     */
+    private const STATE_VERSION = 2;
+
+    /**
+     * Messages older than the cut-off cost only their metadata (no download, no import); they do not count against
+     * the per-run budget but are capped separately, so a large old folder is walked over several runs.
+     */
+    private const MAX_SKIPPED_PER_RUN = 2000;
+
     public function __construct(
         private EntityManager $entityManager,
         private MailImporter $importer,
@@ -88,24 +100,36 @@ class MailSync
         $key = 'mail.' . $folder;
         $state = $account->getSyncState($key);
 
+        if ($state && ($state['v'] ?? 1) < self::STATE_VERSION) {
+            // A filtered cursor from an earlier version may have stopped at Graph's 5,000-message limit: walk the
+            // folder again from the original cut-off. Messages already imported are recognized by Message-ID.
+            $this->log->info("Office365: rebuilding the mail cursor for account {$account->getId()} ($folder).");
+
+            $state = array_filter(['since' => $state['since'] ?? null]);
+        }
+
         $url = $state['nextLink'] ?? $state['deltaLink'] ?? null;
         $query = [];
 
         if (!$url) {
             $since = $state['since'] ?? $this->getInitialSince($account);
-            $state = ['since' => $since, 'watermark' => $state['watermark'] ?? null];
+            $state = array_filter([
+                'v' => self::STATE_VERSION,
+                'since' => $since,
+                'completedWatermark' => $state['completedWatermark'] ?? null,
+            ]);
 
+            // No $filter: a filtered delta returns at most 5,000 messages. The cut-off is applied below instead.
             $url = '/me/mailFolders/' . $folder . '/messages/delta';
-            $query = [
-                '$select' => self::SELECT,
-                '$filter' => 'receivedDateTime ge ' . $since,
-            ];
+            $query = ['$select' => self::SELECT];
         }
 
+        $since = (string) $state['since'];
         $work = 0;
+        $skipped = 0;
         $imported = 0;
 
-        while ($work < $budget) {
+        while ($work < $budget && $skipped < self::MAX_SKIPPED_PER_RUN) {
             $lease?->renew();
 
             // Never take a page larger than the remaining budget, so a page is always finished before stopping.
@@ -117,10 +141,11 @@ class MailSync
                 if ($e->isSyncStateInvalid()) {
                     $this->log->info("Office365: mail delta reset for account {$account->getId()} ($folder).");
 
-                    // Keep the cut-off and watermark; only the cursor is dropped.
+                    // Only the cursor is dropped; the walk restarts from the last completed round (see rebuildSince()).
                     $account->setSyncState($key, array_filter([
+                        'v' => self::STATE_VERSION,
                         'since' => $this->rebuildSince($state),
-                        'watermark' => $state['watermark'] ?? null,
+                        'completedWatermark' => $state['completedWatermark'] ?? null,
                     ]));
                     $this->entityManager->saveEntity($account);
 
@@ -138,14 +163,21 @@ class MailSync
                     continue;
                 }
 
+                $received = $item['receivedDateTime'] ?? null;
+
+                // The import cut-off, applied here because the delta is unfiltered.
+                if (!is_string($received) || self::isBefore($received, $since)) {
+                    $skipped++;
+
+                    continue;
+                }
+
                 // Each message is a MIME download plus an import: keep the lease for the whole page.
                 $lease?->renew();
 
                 $work++;
 
-                $received = $item['receivedDateTime'] ?? null;
-
-                if (is_string($received) && ($newest === null || $received > $newest)) {
+                if ($newest === null || $received > $newest) {
                     $newest = $received;
                 }
 
@@ -174,6 +206,9 @@ class MailSync
             if (!empty($page['@odata.deltaLink'])) {
                 unset($state['nextLink']);
                 $state['deltaLink'] = (string) $page['@odata.deltaLink'];
+
+                // The round is complete: everything received up to the newest message seen has been processed.
+                $state['completedWatermark'] = $newest;
 
                 $account->setSyncState($key, $state);
                 $this->entityManager->saveEntity($account);
@@ -288,15 +323,31 @@ class MailSync
      */
     private function rebuildSince(array $state): ?string
     {
-        $watermark = $state['watermark'] ?? null;
+        // Pages arrive in no particular order, so the newest message seen says nothing about older ones until a round
+        // has completed. Only a completed round moves the restart point forward (with an overlap).
+        $watermark = $state['completedWatermark'] ?? null;
 
         if (is_string($watermark) && ($time = strtotime($watermark)) !== false) {
-            return gmdate('Y-m-d\TH:i:s\Z', $time - self::WATERMARK_OVERLAP_HOURS * 3600);
+            $candidate = gmdate('Y-m-d\TH:i:s\Z', $time - self::WATERMARK_OVERLAP_HOURS * 3600);
+            $since = $state['since'] ?? null;
+
+            return is_string($since) && self::isBefore($candidate, $since) ? $since : $candidate;
         }
 
-        // No completed page yet: restart from the original cut-off (null = compute it again).
+        // No completed round yet: restart from the original cut-off (null = compute it again).
         $since = $state['since'] ?? null;
 
         return is_string($since) && $since !== '' ? $since : null;
+    }
+
+    /**
+     * Compare two ISO 8601 UTC times (Graph sends e.g. 2026-12-01T10:00:00Z).
+     */
+    private static function isBefore(string $time, string $reference): bool
+    {
+        $a = strtotime($time);
+        $b = strtotime($reference);
+
+        return $a !== false && $b !== false && $a < $b;
     }
 }

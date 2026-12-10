@@ -444,20 +444,39 @@ class CalendarSync
 
         $attributes = EventMapper::toEspoAttributes($event);
 
-        // Outlook data is written into the CRM record only if the user may edit it; their own response below only
-        // needs read access (they are an attendee).
-        if ($this->recordAccess->canEdit($userId, $entity)) {
-            $this->apply($entity, $attributes, $userId);
-            $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
-        }
+        // Serialized with local saves: skipped if a CRM change is queued for the record (EspoCRM wins), including one
+        // made after the check above. The record is re-read under the lock.
+        $written = $this->linkRepository->writeIncoming(
+            $link->getTargetType(),
+            $link->getTargetId(),
+            $link,
+            function () use ($link, $userId, $attributes, $event): void {
+                $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
 
-        // The user may have accepted or declined in Outlook.
-        if (isset($event['responseStatus']) && $entity->getEntityType() === 'Meeting') {
-            $relation = $this->entityManager->getRDBRepository('Meeting')->getRelation($entity, 'users');
+                if (!$entity) {
+                    return;
+                }
 
-            if ($relation->isRelatedById($account->getUserId())) {
-                $relation->updateColumnsById($account->getUserId(), ['status' => $this->mapResponse($event)]);
+                // Outlook data is written into the CRM record only if the user may edit it; their own response below
+                // only needs read access (they are an attendee).
+                if ($this->recordAccess->canEdit($userId, $entity)) {
+                    $this->apply($entity, $attributes, $userId);
+                    $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
+                }
+
+                // The user may have accepted or declined in Outlook.
+                if (isset($event['responseStatus']) && $entity->getEntityType() === 'Meeting') {
+                    $relation = $this->entityManager->getRDBRepository('Meeting')->getRelation($entity, 'users');
+
+                    if ($relation->isRelatedById($userId)) {
+                        $relation->updateColumnsById($userId, ['status' => $this->mapResponse($event)]);
+                    }
+                }
             }
+        );
+
+        if (!$written) {
+            return;
         }
 
         $link->set('remoteIsOrganizer', !empty($event['isOrganizer']));
@@ -516,8 +535,22 @@ class CalendarSync
             }
 
             if ($isOrganizer && $this->recordAccess->canEdit($userId, $entity)) {
-                $this->apply($entity, $attributes, $userId);
-                $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
+                // Not over a CRM change queued for this meeting by another user's sync link (EspoCRM wins).
+                $meetingId = $entity->getId();
+
+                $this->linkRepository->writeIncoming(
+                    'Meeting',
+                    $meetingId,
+                    null,
+                    function () use ($meetingId, $attributes, $userId): void {
+                        $fresh = $this->entityManager->getEntityById('Meeting', $meetingId);
+
+                        if ($fresh) {
+                            $this->apply($fresh, $attributes, $userId);
+                            $this->entityManager->saveEntity($fresh, WriteOptions::forUser($userId));
+                        }
+                    }
+                );
             }
         } else {
             if (!$this->recordAccess->canCreate($userId, 'Meeting')) {
@@ -657,19 +690,36 @@ class CalendarSync
                 continue;
             }
 
-            $this->apply($entity, $attributes, $userId);
+            // Serialized with local saves, as in handleRemoteUpdate(); the record is re-read under the lock.
+            $this->linkRepository->writeIncoming(
+                $link->getTargetType(),
+                $link->getTargetId(),
+                $link,
+                function () use ($link, $userId, $attributes): void {
+                    $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
 
-            if (!$entity->isAttributeChanged('name') && !$entity->isAttributeChanged('description') &&
-                !$entity->isAttributeChanged('joinUrl')) {
-                continue;
-            }
+                    if (!$entity) {
+                        return;
+                    }
 
-            $this->entityManager->saveEntity($entity, WriteOptions::forUser($account->getUserId()));
+                    $this->apply($entity, $attributes, $userId);
 
-            if (array_key_exists('description', $attributes)) {
-                $link->set('descriptionHash', self::hashDescription($attributes['description']));
-                $this->entityManager->saveEntity($link);
-            }
+                    if (
+                        !$entity->isAttributeChanged('name') &&
+                        !$entity->isAttributeChanged('description') &&
+                        !$entity->isAttributeChanged('joinUrl')
+                    ) {
+                        return;
+                    }
+
+                    $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
+
+                    if (array_key_exists('description', $attributes)) {
+                        $link->set('descriptionHash', self::hashDescription($attributes['description']));
+                        $this->entityManager->saveEntity($link);
+                    }
+                }
+            );
         }
     }
 
