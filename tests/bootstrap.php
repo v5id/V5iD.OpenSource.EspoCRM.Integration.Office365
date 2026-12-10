@@ -21,6 +21,8 @@ if (!$espo || !file_exists($espo . '/vendor/autoload.php')) {
 
 require $espo . '/vendor/autoload.php';
 
+// Prepended: an EspoCRM installation may itself contain an installed copy of this module, which must not shadow the
+// source being tested.
 spl_autoload_register(function (string $class): void {
     $map = [
         'Espo\\Modules\\Office365Integration\\' => __DIR__ . '/../src/files/custom/Espo/Modules/Office365Integration/',
@@ -36,4 +38,4 @@ spl_autoload_register(function (string $class): void {
             }
         }
     }
-});
+}, true, true);

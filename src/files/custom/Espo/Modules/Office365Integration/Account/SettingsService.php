@@ -18,11 +18,9 @@ use Espo\Entities\User;
 use Espo\Modules\Office365Integration\Calendar\CalendarSync;
 use Espo\Modules\Office365Integration\Contacts\ContactSync;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
-use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\Modules\Office365Integration\Jobs\SyncAccount;
 use Espo\Modules\Office365Integration\Mail\EmailAccountManager;
 use Espo\Modules\Office365Integration\Office365Config;
-use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\ORM\EntityManager;
 use stdClass;
 
@@ -38,7 +36,6 @@ class SettingsService
         private EmailAccountManager $emailAccountManager,
         private CalendarSync $calendarSync,
         private ContactSync $contactSync,
-        private LinkRepository $linkRepository,
         private JobSchedulerFactory $jobSchedulerFactory,
     ) {}
 
@@ -113,20 +110,14 @@ class SettingsService
             $this->emailAccountManager->deactivate($account);
         }
 
+        // Switching calendar or contacts off only pauses them: the links are kept, so switching back on resumes
+        // without creating duplicates on either side. queueExisting skips records that are already linked.
         if ($account->syncCalendar() && !$before['syncCalendar'] && $account->isConnected()) {
             $this->calendarSync->queueExisting($account);
-        } else if (!$account->syncCalendar() && $before['syncCalendar']) {
-            $this->linkRepository->removeAll($account->getId(), Office365SyncLink::RESOURCE_CALENDAR);
-            $account->setSyncState(CalendarSync::STATE_KEY, null);
-            $this->entityManager->saveEntity($account);
         }
 
         if ($account->syncContacts() && !$before['syncContacts'] && $account->isConnected()) {
             $this->contactSync->queueExisting($account);
-        } else if (!$account->syncContacts() && $before['syncContacts']) {
-            $this->linkRepository->removeAll($account->getId(), Office365SyncLink::RESOURCE_CONTACTS);
-            $account->setSyncState(ContactSync::STATE_KEY, null);
-            $this->entityManager->saveEntity($account);
         }
     }
 

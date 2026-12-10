@@ -39,6 +39,14 @@ class CalendarSync
 {
     public const STATE_KEY = 'calendar';
 
+    /**
+     * Bumped when a full re-sync is needed after an upgrade (2: recurring occurrences filled from their master).
+     */
+    private const STATE_VERSION = 2;
+
+    private const MASTER_SELECT = 'id,type,subject,body,isAllDay,isCancelled,isOrganizer,iCalUId,onlineMeeting,' .
+        'onlineMeetingUrl,attendees,organizer,responseStatus';
+
     /** Extended property tagging events created by EspoCRM (diagnostics / recovery). */
     public const EXTENDED_PROPERTY_ID = 'String {b2a8e3c0-54f0-4c6c-a8ad-d12fa36c44df} Name EspoCRMRecord';
 
@@ -46,6 +54,9 @@ class CalendarSync
     private const PULL_BUDGET = 500;
     private const PAGE_SIZE = 50;
     private const MAX_PARTICIPANTS = 25;
+
+    /** @var array<string, ?array<string, mixed>> Series masters seen or fetched in this run, by ID. */
+    private array $masters = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -163,8 +174,10 @@ class CalendarSync
     public function pull(Office365Account $account, GraphClient $client): int
     {
         $state = $account->getSyncState(self::STATE_KEY);
+        $this->masters = [];
 
-        if ($this->needsReanchor($state)) {
+        if ($this->needsReanchor($state) || ($state && ($state['v'] ?? 1) < self::STATE_VERSION)) {
+            // Existing links are matched by remote ID, so a fresh round updates records instead of duplicating them.
             $state = [];
         }
 
@@ -177,6 +190,7 @@ class CalendarSync
             $end = $now->add(new DateInterval('P' . $this->config->getCalendarFutureDays() . 'D'));
 
             $state = [
+                'v' => self::STATE_VERSION,
                 'windowStart' => $start->format('Y-m-d H:i:s'),
                 'windowEnd' => $end->format('Y-m-d H:i:s'),
             ];
@@ -207,13 +221,20 @@ class CalendarSync
 
             $query = [];
 
+            // Masters first: their occurrences on the same page are filled in from them.
+            foreach ($page['value'] ?? [] as $event) {
+                if (is_array($event) && ($event['type'] ?? null) === 'seriesMaster' && !isset($event['@removed'])) {
+                    $this->masters[(string) $event['id']] = $event;
+                }
+            }
+
             foreach ($page['value'] ?? [] as $event) {
                 if (!is_array($event)) {
                     continue;
                 }
 
                 try {
-                    $this->processRemote($account, $event, $state);
+                    $this->processRemote($account, $client, $event, $state);
                 } catch (MappingException $e) {
                     $this->log->warning("Office365: skipped event {$event['id']}: {$e->getMessage()}");
                 }
@@ -247,7 +268,7 @@ class CalendarSync
      * @param array<string, mixed> $event
      * @param array<string, mixed> $state
      */
-    private function processRemote(Office365Account $account, array $event, array $state): void
+    private function processRemote(Office365Account $account, GraphClient $client, array $event, array $state): void
     {
         $remoteId = (string) ($event['id'] ?? '');
 
@@ -266,7 +287,18 @@ class CalendarSync
         }
 
         if (($event['type'] ?? null) === 'seriesMaster') {
+            // The series itself is not a meeting; a change to it is passed on to its occurrences.
+            $this->handleSeriesMaster($account, $event);
+
             return;
+        }
+
+        if (EventMapper::isPartial($event)) {
+            $event = $this->complete($client, $event);
+
+            if ($event === null) {
+                return;
+            }
         }
 
         if ($link) {
@@ -326,7 +358,12 @@ class CalendarSync
         }
 
         $link->set('remoteIsOrganizer', !empty($event['isOrganizer']));
-        $link->set('descriptionHash', self::hashDescription($attributes['description'] ?? null));
+        $link->set('remoteSeriesId', $event['seriesMasterId'] ?? null);
+
+        if (array_key_exists('description', $attributes)) {
+            $link->set('descriptionHash', self::hashDescription($attributes['description']));
+        }
+
         $this->linkRepository->markSynced($link, $link->getRemoteId(), $changeKey);
     }
 
@@ -336,6 +373,7 @@ class CalendarSync
     private function handleRemoteCreate(Office365Account $account, array $event): void
     {
         $attributes = EventMapper::toEspoAttributes($event);
+        $attributes['name'] ??= '(no subject)';
         $isOrganizer = !empty($event['isOrganizer']);
         $userId = $account->getUserId();
 
@@ -354,6 +392,7 @@ class CalendarSync
             if ($existing) {
                 // The event was recreated in Outlook (new ID); follow it.
                 $existing->set('remoteIsOrganizer', $isOrganizer);
+                $existing->set('remoteSeriesId', $event['seriesMasterId'] ?? null);
                 $existing->set('descriptionHash', self::hashDescription($attributes['description'] ?? null));
                 $this->linkRepository->markSynced($existing, (string) $event['id'], $event['changeKey'] ?? null);
 
@@ -398,8 +437,101 @@ class CalendarSync
         );
 
         $link->set('remoteIsOrganizer', $isOrganizer);
+        $link->set('remoteSeriesId', $event['seriesMasterId'] ?? null);
         $link->set('descriptionHash', self::hashDescription($entity->get('description')));
         $this->linkRepository->markSynced($link, (string) $event['id'], $event['changeKey'] ?? null);
+    }
+
+    /**
+     * Fill in an event the delta sent without its properties: an occurrence from its series master, anything else by
+     * fetching it.
+     *
+     * @param array<string, mixed> $event
+     * @return ?array<string, mixed>
+     */
+    private function complete(GraphClient $client, array $event): ?array
+    {
+        $masterId = $event['seriesMasterId'] ?? null;
+
+        try {
+            if (is_string($masterId) && $masterId !== '') {
+                if (!array_key_exists($masterId, $this->masters)) {
+                    $this->masters[$masterId] = $client->get(
+                        '/me/events/' . rawurlencode($masterId),
+                        ['$select' => self::MASTER_SELECT]
+                    );
+                }
+
+                $master = $this->masters[$masterId];
+
+                return $master ? EventMapper::hydrateFromMaster($event, $master) : null;
+            }
+
+            return $client->get(
+                '/me/events/' . rawurlencode((string) $event['id']),
+                [],
+                ['Prefer' => 'outlook.timezone="UTC"']
+            ) ?: null;
+        } catch (GraphException $e) {
+            if ($e->isNotFound()) {
+                if (is_string($masterId)) {
+                    $this->masters[$masterId] = null;
+                }
+
+                return null;
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * A changed series (e.g. renamed in Outlook) updates the meetings of its occurrences. Dates stay per occurrence.
+     *
+     * @param array<string, mixed> $master
+     */
+    private function handleSeriesMaster(Office365Account $account, array $master): void
+    {
+        $links = $this->entityManager
+            ->getRDBRepository(Office365SyncLink::ENTITY_TYPE)
+            ->where([
+                'office365AccountId' => $account->getId(),
+                'resource' => Office365SyncLink::RESOURCE_CALENDAR,
+                'remoteSeriesId' => (string) $master['id'],
+            ])
+            ->find();
+
+        $attributes = array_intersect_key(
+            EventMapper::toEspoAttributes(['start' => ['dateTime' => '2000-01-01T00:00:00', 'timeZone' => 'UTC']] + $master),
+            array_flip(['name', 'description', 'joinUrl'])
+        );
+
+        foreach ($links as $link) {
+            /** @var Office365SyncLink $link */
+            if ($link->getPendingAction() !== Office365SyncLink::ACTION_NONE) {
+                continue;
+            }
+
+            $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
+
+            if (!$entity) {
+                continue;
+            }
+
+            $this->apply($entity, $attributes);
+
+            if (!$entity->isAttributeChanged('name') && !$entity->isAttributeChanged('description') &&
+                !$entity->isAttributeChanged('joinUrl')) {
+                continue;
+            }
+
+            $this->entityManager->saveEntity($entity, WriteOptions::forUser($account->getUserId()));
+
+            if (array_key_exists('description', $attributes)) {
+                $link->set('descriptionHash', self::hashDescription($attributes['description']));
+                $this->entityManager->saveEntity($link);
+            }
+        }
     }
 
     private function handleRemoteDelete(Office365Account $account, Office365SyncLink $link): void

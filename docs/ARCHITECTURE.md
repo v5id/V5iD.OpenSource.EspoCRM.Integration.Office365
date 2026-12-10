@@ -66,6 +66,12 @@ flowchart LR
 | Outlook event deleted | The record is deleted if it came from Outlook and no other user syncs it. Otherwise the user is removed from the attendees. Records created in EspoCRM are never deleted from the Outlook side |
 | User is an attendee, not the organizer | Their copy is never written to; EspoCRM changes go only to the organizer's copy |
 
+Recurring meetings: the delta sends the series once as a `seriesMaster` (full properties) and each occurrence with
+only `id`, `seriesMasterId`, `type`, `start` and `end`. Occurrences are completed from their master (fetched by ID
+when it is not on the same page) and get the ID `<master iCalUId>_<occurrence start>`, identical for every attendee.
+A changed master (series renamed in Outlook) updates all linked occurrences; the master itself is not a meeting.
+Only properties that Graph actually sent are written, so a partial event never blanks a field.
+
 Window: `calendarView/delta` from *now − past days* to *now + future days*. When half of the future window has been
 used up, a new full round starts so new dates come into range. Existing links prevent duplicates.
 
@@ -101,6 +107,8 @@ name that Graph documents.
   re-enables the managed sending accounts (an upgrade runs the previous version's uninstall script first).
 - **Uninstall** (`scripts/BeforeUninstall.php`): removes the scheduled job and switches off the managed email accounts,
   whose handler class is being removed. Connections, tokens and mappings are kept, so a reinstall resumes.
+- **Feature switched off** (Calendar / Contacts): sync pauses; mappings are kept, so switching back on resumes
+  without duplicates.
 - **Disconnect**: tokens are cleared and the managed email account is switched off. Mappings are kept; connecting a
   *different* Microsoft account clears them.
 

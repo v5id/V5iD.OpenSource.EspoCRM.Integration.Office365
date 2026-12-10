@@ -31,6 +31,10 @@
         "remoteIsOrganizer": {
             "type": "bool"
         },
+        "remoteSeriesId": {
+            "type": "varchar",
+            "maxLength": 255
+        },
         "origin": {
             "type": "enum",
             "options": [
@@ -106,6 +110,12 @@
                 "office365AccountId",
                 "resource",
                 "pendingAction"
+            ]
+        },
+        "series": {
+            "columns": [
+                "office365AccountId",
+                "remoteSeriesId"
             ]
         }
     }

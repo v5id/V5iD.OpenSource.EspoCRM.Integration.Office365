@@ -8,7 +8,7 @@ composer install && vendor/bin/phpunit
 ESPOCRM_DIR=/var/www/espocrm phpunit
 ```
 
-38 tests cover: event mapping (UTC, Windows time zones, all-day inclusive/exclusive, round trips), contact mapping and
+42 tests cover: event mapping (UTC, Windows time zones, all-day inclusive/exclusive, round trips, recurring occurrences completed from their series master, partial events), contact mapping and
 additive merges, the tenant check, PKCE (RFC 7636 test vector), HTML-to-text, the Graph client (throttling retries,
 error parsing, refusal of foreign, look-alike or other-port URLs) and the Graph mail transport (one-call send, Bcc via
 draft, draft clean-up, size guard).
@@ -34,6 +34,11 @@ Run on **EspoCRM 9.3.11** (official release build, PHP 8.3, MariaDB 10.11):
   record, and mail import through EspoCRM's importer with automatic parent linking.
 - UI in headless Chrome: admin panel entry, setup page, configuration dialog, connected-accounts list, the user page
   and the menu entry, with no console errors.
+
+**0.1.3 (recurring meetings):** the old 0.1.2 was installed and fed a recurring series exactly as a real tenant sends
+it (occurrences with 7 fields, some before their master), reproducing the "(no subject)" Meetings; upgrading to 0.1.3
+renamed them in place on the next run with no duplicates; renaming the series then updated every occurrence; switching
+Calendar off and on kept the mappings.
 
 **EspoCRM 10.1.5:** PHP 8.4 was not available in the test environment, so 10.x was verified statically: every EspoCRM
 class the module uses exists in 10.1.5, and every interface it implements has an identical signature.

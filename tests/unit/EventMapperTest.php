@@ -60,11 +60,13 @@ class EventMapperTest extends TestCase
     public function testSingleAllDayEvent(): void
     {
         $a = EventMapper::toEspoAttributes([
+            'subject' => '',
             'isAllDay' => true,
             'start' => ['dateTime' => '2026-12-31T00:00:00', 'timeZone' => 'UTC'],
             'end' => ['dateTime' => '2027-01-01T00:00:00', 'timeZone' => 'UTC'],
         ]);
 
+        // An empty subject is shown as "(no subject)"; a missing one maps to nothing (see the partial-event test).
         $this->assertSame('(no subject)', $a['name']);
         $this->assertSame('2026-12-31', $a['dateStartDate']);
         $this->assertSame('2026-12-31', $a['dateEndDate']);
@@ -148,5 +150,74 @@ class EventMapperTest extends TestCase
         ], 'me@contoso.com');
 
         $this->assertSame(['jane@fabrikam.com', 'boss@contoso.com'], $list);
+    }
+
+    public function testPartialEventDoesNotRenameOrBlank(): void
+    {
+        $a = EventMapper::toEspoAttributes([
+            'id' => 'occ1',
+            'type' => 'occurrence',
+            'start' => ['dateTime' => '2027-01-04T17:30:00.0000000', 'timeZone' => 'UTC'],
+            'end' => ['dateTime' => '2027-01-04T17:45:00.0000000', 'timeZone' => 'UTC'],
+        ]);
+
+        $this->assertArrayNotHasKey('name', $a);
+        $this->assertArrayNotHasKey('description', $a);
+        $this->assertSame('2027-01-04 17:30:00', $a['dateStart']);
+    }
+
+    public function testIsPartial(): void
+    {
+        $this->assertTrue(EventMapper::isPartial(['id' => 'x', 'type' => 'occurrence', 'start' => []]));
+        $this->assertFalse(EventMapper::isPartial(['id' => 'x', 'subject' => '']));
+        $this->assertFalse(EventMapper::isPartial(['id' => 'x', '@removed' => ['reason' => 'deleted']]));
+    }
+
+    public function testOccurrenceIsFilledFromMasterButKeepsItsOwnTimes(): void
+    {
+        $master = [
+            'id' => 'MASTER', 'type' => 'seriesMaster', 'changeKey' => 'mk', 'iCalUId' => '040000008200E0',
+            'subject' => 'V5iD Daily Standup', 'body' => ['contentType' => 'html', 'content' => '<p>Agenda</p>'],
+            'isAllDay' => false, 'isOrganizer' => true,
+            'start' => ['dateTime' => '2026-01-05T17:30:00.0000000', 'timeZone' => 'UTC'],
+            'end' => ['dateTime' => '2026-01-05T17:45:00.0000000', 'timeZone' => 'UTC'],
+            'onlineMeeting' => ['joinUrl' => 'https://teams.microsoft.com/l/meetup-join/s'],
+            'recurrence' => ['pattern' => ['type' => 'daily']],
+        ];
+        $occurrence = [
+            '@odata.type' => '#microsoft.graph.event', 'id' => 'OCC-1', 'seriesMasterId' => 'MASTER', 'type' => 'occurrence',
+            'start' => ['dateTime' => '2027-01-04T17:30:00.0000000', 'timeZone' => 'UTC'],
+            'end' => ['dateTime' => '2027-01-04T17:45:00.0000000', 'timeZone' => 'UTC'],
+        ];
+
+        $event = EventMapper::hydrateFromMaster($occurrence, $master);
+
+        $this->assertSame('OCC-1', $event['id']);
+        $this->assertSame('occurrence', $event['type']);
+        $this->assertArrayNotHasKey('changeKey', $event);
+        $this->assertArrayNotHasKey('recurrence', $event);
+        $this->assertTrue($event['isOrganizer']);
+        $this->assertSame('040000008200E0_2027-01-04T17:30:00', $event['iCalUId']);
+
+        $a = EventMapper::toEspoAttributes($event);
+
+        $this->assertSame('V5iD Daily Standup', $a['name']);
+        $this->assertSame('Agenda', $a['description']);
+        $this->assertSame('2027-01-04 17:30:00', $a['dateStart']);
+        $this->assertSame('2027-01-04 17:45:00', $a['dateEnd']);
+        $this->assertSame('https://teams.microsoft.com/l/meetup-join/s', $a['joinUrl']);
+        $this->assertSame('040000008200E0_2027-01-04T17:30:00', $a['uid']);
+    }
+
+    public function testOccurrenceIdIsTheSameForEveryAttendee(): void
+    {
+        $occ = ['id' => 'A', 'start' => ['dateTime' => '2027-01-04T17:30:00.0000000', 'timeZone' => 'UTC']];
+        $occOtherMailbox = ['id' => 'B', 'start' => ['dateTime' => '2027-01-04T17:30:00', 'timeZone' => 'UTC']];
+        $master = ['iCalUId' => 'SERIES', 'subject' => 'x'];
+
+        $this->assertSame(
+            EventMapper::hydrateFromMaster($occ, $master)['iCalUId'],
+            EventMapper::hydrateFromMaster($occOtherMailbox, $master)['iCalUId']
+        );
     }
 }

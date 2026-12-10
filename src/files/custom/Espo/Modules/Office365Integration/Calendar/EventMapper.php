@@ -36,10 +36,16 @@ final class EventMapper
      */
     public static function toEspoAttributes(array $event): array
     {
-        $attributes = [
-            'name' => self::truncate(trim((string) ($event['subject'] ?? '')) ?: '(no subject)', self::MAX_NAME),
-            'description' => self::bodyToText($event['body'] ?? null),
-        ];
+        // Only fields Graph actually sent are mapped, so a partial event never blanks or renames a record.
+        $attributes = [];
+
+        if (array_key_exists('subject', $event)) {
+            $attributes['name'] = self::truncate(trim((string) $event['subject']) ?: '(no subject)', self::MAX_NAME);
+        }
+
+        if (array_key_exists('body', $event)) {
+            $attributes['description'] = self::bodyToText($event['body']);
+        }
 
         if (!empty($event['isAllDay'])) {
             $startDate = self::localDate($event['start'] ?? null);
@@ -92,6 +98,43 @@ final class EventMapper
         }
 
         return $attributes;
+    }
+
+    /**
+     * Graph's calendarView delta sends occurrences of a recurring series with only id, seriesMasterId, type, start and
+     * end. Fill in the series' own properties from its master; the occurrence keeps its own times and identity.
+     *
+     * @param array<string, mixed> $occurrence
+     * @param array<string, mixed> $master
+     * @return array<string, mixed>
+     */
+    public static function hydrateFromMaster(array $occurrence, array $master): array
+    {
+        $inherited = array_diff_key($master, array_flip([
+            'id', 'type', 'start', 'end', 'seriesMasterId', 'changeKey', 'iCalUId', 'uid', '@odata.etag',
+            '@odata.type', 'recurrence', 'originalStart', 'createdDateTime', 'lastModifiedDateTime', 'transactionId',
+            '@removed',
+        ]));
+
+        $event = $occurrence + $inherited;
+
+        // A stable per-occurrence ID, identical for every attendee who syncs the same series.
+        if (empty($occurrence['iCalUId']) && !empty($master['iCalUId'])) {
+            $start = substr((string) ($occurrence['start']['dateTime'] ?? ''), 0, 19);
+            $event['iCalUId'] = $master['iCalUId'] . '_' . $start;
+        }
+
+        return $event;
+    }
+
+    /**
+     * Whether the event lacks the series' own properties and must be completed before mapping.
+     *
+     * @param array<string, mixed> $event
+     */
+    public static function isPartial(array $event): bool
+    {
+        return !array_key_exists('subject', $event) && !isset($event['@removed']);
     }
 
     /**
