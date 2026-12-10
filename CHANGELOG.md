@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.7 – 2026-12-10
+
+Fixes from the fourth code review of PR #1.
+
+- Sync runs renew their lease for every item while processing a page (calendar events, contacts, mail messages),
+  not only before each page request. A run that loses its lease stops before writing that item or advancing the
+  cursor. (Renewals are still throttled to one database update per minute.)
+- Connecting: storing the tokens, resetting mappings for a different mailbox and switching the account now happen in
+  one database transaction. If any step fails, nothing of the attempt is kept and the previous connection is
+  unchanged. A failure to set up the managed sending account no longer fails a completed connection; it is logged
+  and retried by the next sync run.
+- Mail import: a database error while importing a message (lost connection, deadlock) now stops the run before the
+  page is marked done, so the message is retried; only a message that cannot be imported is skipped.
+
 ## 0.1.6 – 2026-12-10
 
 Fixes from the third code review of PR #1.

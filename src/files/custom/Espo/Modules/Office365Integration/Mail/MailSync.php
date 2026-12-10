@@ -22,6 +22,7 @@ use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
 use Espo\Modules\Office365Integration\Sync\LeaseLostException;
 use Espo\ORM\EntityManager;
+use PDOException;
 use Throwable;
 
 /**
@@ -137,6 +138,9 @@ class MailSync
                     continue;
                 }
 
+                // Each message is a MIME download plus an import: keep the lease for the whole page.
+                $lease?->renew();
+
                 $work++;
 
                 $received = $item['receivedDateTime'] ?? null;
@@ -229,6 +233,10 @@ class MailSync
                 return false;
             }
 
+            throw $e;
+        } catch (PDOException $e) {
+            // A database problem (lost connection, deadlock) is not the message's fault: stop before the page is
+            // marked done, so the message is retried on the next run.
             throw $e;
         } catch (Throwable $e) {
             // One malformed message must not block the mailbox.

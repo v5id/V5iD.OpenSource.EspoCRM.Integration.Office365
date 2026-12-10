@@ -33,6 +33,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Provider\GenericProvider;
 use League\OAuth2\Client\Token\AccessTokenInterface;
+use Throwable;
 
 /**
  * Per-user authorization-code flow with `state` and PKCE.
@@ -136,31 +137,46 @@ class ConnectService
         $me = [];
         $msUserId = $this->verifyProfile($tokens->getToken(), $account, $me);
 
-        $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
-        $this->setTokens($oAuthAccount, $tokens);
-        $this->entityManager->saveEntity($oAuthAccount);
+        // Store the tokens and switch the connection together: if any step fails, nothing of this attempt is kept
+        // (no orphan token record, no half-switched account) and the previous connection stays as it was.
+        $switch = function () use ($account, $provider, $user, $tokens, $msUserId, $me): void {
+            $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
+            $this->setTokens($oAuthAccount, $tokens);
+            $this->entityManager->saveEntity($oAuthAccount);
 
-        if ($account->getMsUserId() && $account->getMsUserId() !== $msUserId) {
-            // A different mailbox: previous mappings and delta tokens are meaningless now.
-            $this->resetMappings($account);
-        }
+            if ($account->getMsUserId() && $account->getMsUserId() !== $msUserId) {
+                // A different mailbox: previous mappings and delta tokens are meaningless now.
+                $this->resetMappings($account);
+            }
 
-        $account->set([
-            'oAuthAccountId' => $oAuthAccount->getId(),
-            'status' => Office365Account::STATUS_CONNECTED,
-            'msUserId' => $msUserId,
-            'msEmail' => strtolower((string) (($me['mail'] ?? null) ?: ($me['userPrincipalName'] ?? ''))) ?: null,
-            'msDisplayName' => $me['displayName'] ?? null,
-            'connectedAt' => DateTime::createNow()->toString(),
-            'lastError' => null,
-            'errorCount' => 0,
-        ]);
+            $account->set([
+                'oAuthAccountId' => $oAuthAccount->getId(),
+                'status' => Office365Account::STATUS_CONNECTED,
+                'msUserId' => $msUserId,
+                'msEmail' => strtolower((string) (($me['mail'] ?? null) ?: ($me['userPrincipalName'] ?? ''))) ?: null,
+                'msDisplayName' => $me['displayName'] ?? null,
+                'connectedAt' => DateTime::createNow()->toString(),
+                'lastError' => null,
+                'errorCount' => 0,
+            ]);
 
-        $this->entityManager->saveEntity($account);
+            $this->entityManager->saveEntity($account);
+        };
+
+        $this->entityManager->getTransactionManager()->run($switch);
+
         $this->accountService->clearCache();
 
         if ($account->syncMail()) {
-            $this->emailAccountManager->ensure($account);
+            try {
+                $this->emailAccountManager->ensure($account);
+            } catch (Throwable $e) {
+                // The connection itself is complete. The managed sending account is ensured again on every sync
+                // run (SyncService), so this only delays sending until then.
+                $this->log->warning(
+                    "Office365: could not set up the sending account for {$account->getId()}: " . $e->getMessage()
+                );
+            }
         }
 
         return $account;

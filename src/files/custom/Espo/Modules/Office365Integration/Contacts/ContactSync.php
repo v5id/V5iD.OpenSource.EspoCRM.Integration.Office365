@@ -247,6 +247,8 @@ class ContactSync
 
             foreach ($page['value'] ?? [] as $contact) {
                 if (is_array($contact)) {
+                    // Each contact can take Graph lookups and several saves: keep the lease for the whole page.
+                    $lease?->renew();
                     $this->processRemote($account, $client, $contact);
                     $processed++;
                 }

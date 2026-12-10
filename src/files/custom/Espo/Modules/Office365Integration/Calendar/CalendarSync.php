@@ -265,6 +265,9 @@ class CalendarSync
                     continue;
                 }
 
+                // Completing an occurrence can take extra Graph requests: keep the lease for the whole page.
+                $lease?->renew();
+
                 try {
                     $this->processRemote($account, $client, $event, $state);
                 } catch (MappingException $e) {
