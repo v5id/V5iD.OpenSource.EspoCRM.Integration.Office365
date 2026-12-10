@@ -68,6 +68,8 @@ Details, sync rules and conflict handling: [docs/ARCHITECTURE.md](docs/ARCHITECT
   registration a user from any tenant could sign in. This extension refuses `common`, `organizations` and `consumers`
   as the tenant, and rejects any sign-in whose `tid` or `iss` claim is not your tenant. You can switch the check off
   under **Restrict Microsoft Sign-in to the Tenant**, but keep it on.
+- **Mail import:** a Message-ID (chosen by the sender) never grants access to an existing EspoCRM email; it is reused
+  only if the user can already see it or the mailbox copy matches it (sender, subject, sent time).
 - **Graph client:** the client follows `nextLink` and `deltaLink` URLs only when they are on the Graph host, so a
   tampered value cannot send a token elsewhere.
 - **Access control:** regular users only reach their own connection, through the extension's API. The **Connected

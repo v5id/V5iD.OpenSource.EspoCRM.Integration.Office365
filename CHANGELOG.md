@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.4 – 2026-12-09
+
+Fixes from the code review of PR #1, plus one found while testing them.
+
+Security
+- An existing EspoCRM email is no longer shared with a user just because a message in their mailbox carries the same
+  Message-ID (which the sender chooses). It is reused only if the user can already see it, or if sender, subject and
+  sent time match; otherwise the message is skipped and logged.
+
+Sync correctness
+- Sync runs hold an expiring lease with an ownership token, renewed while they work; a run that lost its lease stops,
+  and can no longer release another run's lock.
+- Each sync link has a revision. Work completed by an in-flight request no longer wipes edits or deletions queued
+  meanwhile; repeated edits while a push is pending are all recorded.
+- Saving a record while its owner's sync is paused (or needs reconnecting) no longer queues deletion of the Outlook
+  copy. Reassigning A → B → A before the job runs no longer deletes A's copy.
+- The retry budget (5 attempts) resets on success and on every new change.
+- Requests that may already have been carried out (send mail, create a contact) are not repeated after a lost
+  connection or a 502/504; throttling (429/503) is still retried. Event creation stays retryable (transactionId).
+- Mail: Max Messages per Run now limits all work and sizes Graph pages accordingly; a per-folder watermark is kept so
+  a rebuilt delta cursor does not skip mail received during a long pause; a failed token refresh during a download
+  no longer skips messages.
+- A network failure or Microsoft outage while refreshing the token no longer marks the account "Reconnect required";
+  only a token rejected by Microsoft does.
+
+Administration
+- Sending through Microsoft 365 stops when the user switches Mail off or the administrator removes Mail from the
+  allowed features.
+- **Configure Microsoft 365** validates everything before saving, and requires the client secret when the client ID
+  changes, so a rejected request no longer leaves a half-applied configuration.
+
+Development
+- `symfony/mailer` added as a dev dependency; the test bootstrap prefers an explicit `ESPOCRM_DIR`.
+
 ## 0.1.3 – 2026-12-09
 
 - Fix: occurrences of recurring meetings were created as "(no subject)" Meetings. Graph's calendarView delta sends

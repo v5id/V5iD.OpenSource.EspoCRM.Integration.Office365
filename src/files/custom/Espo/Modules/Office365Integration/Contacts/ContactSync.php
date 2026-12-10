@@ -20,6 +20,7 @@ use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
+use Espo\Modules\Office365Integration\Sync\Lease;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\Modules\Office365Integration\Util\AddressBook;
@@ -101,7 +102,12 @@ class ContactSync
         return $folderId;
     }
 
-    public function push(Office365Account $account, GraphClient $client, string $folderId): int
+    public function push(
+        Office365Account $account,
+        GraphClient $client,
+        string $folderId,
+        ?Lease $lease = null,
+    ): int
     {
         $count = 0;
 
@@ -110,6 +116,8 @@ class ContactSync
             Office365SyncLink::RESOURCE_CONTACTS,
             self::PUSH_BATCH
         ) as $link) {
+            $lease?->renew();
+
             try {
                 $this->pushLink($client, $link, $folderId);
                 $count++;
@@ -142,7 +150,7 @@ class ContactSync
                 }
             }
 
-            $this->linkRepository->remove($link);
+            $this->linkRepository->removeIfUnchanged($link);
 
             return;
         }
@@ -173,7 +181,12 @@ class ContactSync
         );
     }
 
-    public function pull(Office365Account $account, GraphClient $client, string $folderId): int
+    public function pull(
+        Office365Account $account,
+        GraphClient $client,
+        string $folderId,
+        ?Lease $lease = null,
+    ): int
     {
         $state = $account->getSyncState(self::STATE_KEY);
 
@@ -188,6 +201,8 @@ class ContactSync
         $processed = 0;
 
         while ($processed < self::PULL_BUDGET) {
+            $lease?->renew();
+
             try {
                 $page = $client->get($url, $query, ['Prefer' => 'odata.maxpagesize=' . self::PAGE_SIZE]);
             } catch (GraphException $e) {

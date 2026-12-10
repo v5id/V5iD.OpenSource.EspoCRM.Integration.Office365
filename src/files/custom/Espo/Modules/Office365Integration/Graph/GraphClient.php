@@ -78,11 +78,17 @@ class GraphClient
     /**
      * @param array<string, mixed>|string|null $body An array is sent as JSON, a string as-is.
      * @param array<string, string> $headers
+     * @param bool $idempotent Whether repeating the request is harmless (e.g. an event create carrying a
+     *   transactionId). Otherwise a POST is not retried after a failure that may have happened after Graph acted.
      * @return ?array<string, mixed>
      */
-    public function post(string $path, array|string|null $body = null, array $headers = []): ?array
-    {
-        return $this->decode($this->send('POST', $path, [], $body, $headers));
+    public function post(
+        string $path,
+        array|string|null $body = null,
+        array $headers = [],
+        bool $idempotent = false,
+    ): ?array {
+        return $this->decode($this->send('POST', $path, [], $body, $headers, $idempotent));
     }
 
     /**
@@ -110,8 +116,12 @@ class GraphClient
         array $query = [],
         array|string|null $body = null,
         array $headers = [],
+        ?bool $idempotent = null,
     ): ResponseInterface {
         $url = $this->buildUrl($path, $query);
+
+        // GET, PUT, PATCH and DELETE can be repeated safely; a POST (send mail, create a contact) only when flagged.
+        $idempotent ??= $method !== 'POST';
 
         $options = ['headers' => $headers, 'http_errors' => false];
 
@@ -132,7 +142,9 @@ class GraphClient
             try {
                 $response = $this->http->request($method, $url, $options);
             } catch (ConnectException $e) {
-                if ($attempt >= self::MAX_ATTEMPTS) {
+                // The request may have reached Graph before the connection failed (e.g. a timeout): only repeat it if
+                // that is harmless.
+                if (!$idempotent || $attempt >= self::MAX_ATTEMPTS) {
                     throw new GraphException("Graph connection error: {$e->getMessage()}", 0, null, $e);
                 }
 
@@ -155,7 +167,12 @@ class GraphClient
                 return $response;
             }
 
-            if (in_array($status, [429, 502, 503, 504], true) && $attempt < self::MAX_ATTEMPTS) {
+            // 429 and 503 mean Graph did not process the request (throttled / unavailable), so any request may be
+            // retried. 502 and 504 are ambiguous: Graph may have completed it behind the gateway.
+            $retryable = in_array($status, [429, 503], true) ||
+                ($idempotent && in_array($status, [502, 504], true));
+
+            if ($retryable && $attempt < self::MAX_ATTEMPTS) {
                 ($this->sleeper)($this->retryAfterSeconds($response, $attempt));
 
                 continue;

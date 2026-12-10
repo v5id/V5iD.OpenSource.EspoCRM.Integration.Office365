@@ -53,21 +53,30 @@ class SyncService
             return ['skipped' => 'not configured'];
         }
 
-        if (!$this->accountService->acquireLock($accountId)) {
+        $token = $this->accountService->acquireLock($accountId);
+
+        if ($token === null) {
             return ['skipped' => 'locked'];
         }
 
+        $lease = new Lease($this->accountService, $accountId, $token);
+
         try {
-            return $this->syncLocked($accountId);
+            return $this->syncLocked($accountId, $lease);
+        } catch (LeaseLostException $e) {
+            // Another run took over after this lease expired; it owns the account now.
+            $this->log->warning($e->getMessage());
+
+            return ['skipped' => 'lease lost'];
         } finally {
-            $this->accountService->releaseLock($accountId);
+            $lease->release();
         }
     }
 
     /**
      * @return array<string, int|string>
      */
-    private function syncLocked(string $accountId): array
+    private function syncLocked(string $accountId, Lease $lease): array
     {
         $account = $this->accountService->getById($accountId);
 
@@ -88,26 +97,32 @@ class SyncService
             $client = $this->graphClientFactory->create($account);
 
             if ($account->syncMail() && $this->config->isFeatureAllowed(Office365Config::FEATURE_MAIL)) {
-                $this->run('mail', $errors, function () use ($account, $client, &$summary) {
+                $lease->renew(true);
+
+                $this->run('mail', $errors, function () use ($account, $client, $lease, &$summary) {
                     // Self-heal the sending account (e.g. after an extension upgrade switched it off).
                     $this->emailAccountManager->ensure($account);
 
-                    $summary['mailImported'] = $this->mailSync->pull($account, $client);
+                    $summary['mailImported'] = $this->mailSync->pull($account, $client, $lease);
                 });
             }
 
             if ($account->syncCalendar() && $this->config->isFeatureAllowed(Office365Config::FEATURE_CALENDAR)) {
-                $this->run('calendar', $errors, function () use ($account, $client, &$summary) {
-                    $summary['calendarPushed'] = $this->calendarSync->push($account, $client);
-                    $summary['calendarPulled'] = $this->calendarSync->pull($account, $client);
+                $lease->renew(true);
+
+                $this->run('calendar', $errors, function () use ($account, $client, $lease, &$summary) {
+                    $summary['calendarPushed'] = $this->calendarSync->push($account, $client, $lease);
+                    $summary['calendarPulled'] = $this->calendarSync->pull($account, $client, $lease);
                 });
             }
 
             if ($account->syncContacts() && $this->config->isFeatureAllowed(Office365Config::FEATURE_CONTACTS)) {
-                $this->run('contacts', $errors, function () use ($account, $client, &$summary) {
+                $lease->renew(true);
+
+                $this->run('contacts', $errors, function () use ($account, $client, $lease, &$summary) {
                     $folderId = $this->contactSync->ensureFolder($account, $client);
-                    $summary['contactsPushed'] = $this->contactSync->push($account, $client, $folderId);
-                    $summary['contactsPulled'] = $this->contactSync->pull($account, $client, $folderId);
+                    $summary['contactsPushed'] = $this->contactSync->push($account, $client, $folderId, $lease);
+                    $summary['contactsPulled'] = $this->contactSync->pull($account, $client, $folderId, $lease);
                 });
             }
         } catch (AuthException $e) {
@@ -116,6 +131,7 @@ class SyncService
             return ['error' => 'auth'];
         }
 
+        $lease->renew(true);
         $this->entityManager->refreshEntity($account);
 
         $account->set([
@@ -136,7 +152,7 @@ class SyncService
     {
         try {
             $fn();
-        } catch (AuthException $e) {
+        } catch (AuthException|LeaseLostException $e) {
             throw $e;
         } catch (GraphException $e) {
             if ($e->isAuthError()) {

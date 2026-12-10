@@ -5,6 +5,8 @@ namespace Tests\Unit;
 use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -152,5 +154,61 @@ class GraphClientTest extends TestCase
         } finally {
             $this->assertCount(4, $this->sleeps);
         }
+    }
+
+    public function testPostIsNotRetriedAfterAmbiguousGatewayError(): void
+    {
+        // 504: Graph may already have sent the email behind the gateway.
+        $client = $this->client([new Response(504), new Response(202)]);
+
+        try {
+            $client->post('/me/sendMail', 'TUlNRQ==', ['Content-Type' => 'text/plain']);
+            $this->fail();
+        } catch (GraphException $e) {
+            $this->assertSame(504, $e->getStatus());
+        }
+
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testPostIsNotRetriedAfterConnectionFailure(): void
+    {
+        $client = $this->client([
+            new ConnectException('timed out', new Request('POST', 'https://graph.microsoft.com/v1.0/me/sendMail')),
+            new Response(202),
+        ]);
+
+        try {
+            $client->post('/me/sendMail', 'TUlNRQ==');
+            $this->fail();
+        } catch (GraphException $e) {
+            $this->assertTrue($e->isTransportError());
+        }
+
+        $this->assertCount(0, $this->sleeps);
+    }
+
+    public function testPostIsRetriedWhenGraphDidNotProcessIt(): void
+    {
+        $client = $this->client([new Response(429, ['Retry-After' => '1']), new Response(503), new Response(202)]);
+
+        $client->post('/me/sendMail', 'TUlNRQ==');
+
+        $this->assertCount(3, $this->history);
+    }
+
+    public function testIdempotentPostIsRetriedAfterGatewayError(): void
+    {
+        $client = $this->client([new Response(502), new Response(201, [], '{"id":"e1"}')]);
+
+        $this->assertSame('e1', $client->post('/me/events', ['transactionId' => 'x'], [], true)['id']);
+        $this->assertCount(2, $this->history);
+    }
+
+    public function testGetIsRetriedAfterGatewayError(): void
+    {
+        $client = $this->client([new Response(504), new Response(200, [], '{"id":"me"}')]);
+
+        $this->assertSame('me', $client->get('/me')['id']);
     }
 }

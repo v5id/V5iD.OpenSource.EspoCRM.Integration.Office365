@@ -8,9 +8,9 @@ composer install && vendor/bin/phpunit
 ESPOCRM_DIR=/var/www/espocrm phpunit
 ```
 
-42 tests cover: event mapping (UTC, Windows time zones, all-day inclusive/exclusive, round trips, recurring occurrences completed from their series master, partial events), contact mapping and
+55 tests cover: event mapping (UTC, Windows time zones, all-day inclusive/exclusive, round trips, recurring occurrences completed from their series master, partial events), contact mapping and
 additive merges, the tenant check, PKCE (RFC 7636 test vector), HTML-to-text, the Graph client (throttling retries,
-error parsing, refusal of foreign, look-alike or other-port URLs) and the Graph mail transport (one-call send, Bcc via
+error parsing, refusal of foreign, look-alike or other-port URLs, no repeat of non-idempotent requests after ambiguous failures), the Message-ID match rule, classification of token-refresh failures and the Graph mail transport (one-call send, Bcc via
 draft, draft clean-up, size guard).
 
 ## What was verified for 0.1.0
@@ -39,6 +39,13 @@ Run on **EspoCRM 9.3.11** (official release build, PHP 8.3, MariaDB 10.11):
 it (occurrences with 7 fields, some before their master), reproducing the "(no subject)" Meetings; upgrading to 0.1.3
 renamed them in place on the next run with no duplicates; renaming the series then updated every occurrence; switching
 Calendar off and on kept the mappings.
+
+**0.1.4 (code review fixes):** 29 integration scenarios on the EspoCRM instance (lease ownership and takeover,
+revisions with edits during an in-flight push, paused and reconnect-needed saves, A → B → A reassignment, retry
+budget, Mail policy for sending, forged vs genuine Message-ID, provisioning validation) and 11 mail scenarios against
+the mock Graph (page size bounded by the budget, watermark persisted and used after a 410 cursor reset without
+duplicates, token failure during a download not skipping messages). A full sync run confirmed the lease and that a
+network failure during token refresh no longer forces a reconnect.
 
 **EspoCRM 10.1.5:** PHP 8.4 was not available in the test environment, so 10.x was verified statically: every EspoCRM
 class the module uses exists in 10.1.5, and every interface it implements has an identical signature.

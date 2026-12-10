@@ -13,6 +13,7 @@ namespace Espo\Modules\Office365Integration\Mail;
 use Espo\Core\Mail\Smtp\Handler;
 use Espo\Core\Mail\SmtpParams;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Office365Config;
 use Espo\ORM\EntityManager;
 use RuntimeException;
 
@@ -26,6 +27,7 @@ class SmtpHandler implements Handler
 
     public function __construct(
         private EntityManager $entityManager,
+        private Office365Config $config,
     ) {}
 
     public function handle(SmtpParams $params, ?string $id): SmtpParams
@@ -43,6 +45,14 @@ class SmtpHandler implements Handler
         if (!$account || !$account->isConnected()) {
             throw new RuntimeException(
                 "The Microsoft 365 account for this mailbox is not connected. Reconnect it under Microsoft 365."
+            );
+        }
+
+        // Sending is part of the Mail feature: it stops when the user switches Mail off or the administrator
+        // removes Mail from the allowed features, even if the managed email account is still active.
+        if (!$account->syncMail() || !$this->config->isFeatureAllowed(Office365Config::FEATURE_MAIL)) {
+            throw new RuntimeException(
+                "Sending through Microsoft 365 is turned off for this mailbox (Mail sync is disabled)."
             );
         }
 

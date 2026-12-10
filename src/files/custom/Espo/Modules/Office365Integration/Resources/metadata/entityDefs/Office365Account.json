@@ -119,6 +119,13 @@
         "modifiedAt": {
             "type": "datetime",
             "readOnly": true
+        },
+        "syncLockToken": {
+            "type": "varchar",
+            "maxLength": 32,
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
         }
     },
     "links": {

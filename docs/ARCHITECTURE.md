@@ -43,6 +43,24 @@ flowchart LR
 | Sending | `Mail\SmtpHandler` (set as the managed EmailAccount's `smtpHandler`) → `Mail\GraphTransportPreparator` → `Mail\GraphTransport` |
 | Sign-in | `Binding` binds `Sso\TenantRestrictedUserProvider` for `Espo\Core\Authentication\Oidc\Login` |
 
+## Concurrency and retries
+
+- **Lease:** a run takes the account's lease (expiry + random ownership token) atomically, renews it while working
+  and releases it only with its own token. A run that finds its lease taken over stops without writing further.
+- **Revisions:** every tracked change increments the link's `localRevision`. A push records its result, but clears
+  the pending work only if the revision is still the one it read; otherwise the newer change is sent next run.
+  A remote delete removes the link only under the same condition (the record may have been restored or reassigned
+  back meanwhile; it is then recreated).
+- **Ownership:** change tracking resolves the owner's connection whatever its state, so a paused feature or a
+  needed reconnect is never mistaken for a reassignment. Edits are queued and sent when syncing resumes.
+- **Retries:** 429 and 503 (not processed) are retried for any request, honouring `Retry-After`. Lost connections
+  and 502/504 are retried only for idempotent requests: GET/PUT/PATCH/DELETE, and event creation (which carries a
+  `transactionId`). Sending mail and creating contacts are not repeated.
+- **Retry budget:** a failing change is retried up to 5 times; the count resets on success and on every new change.
+- **Tokens:** a refresh rejected by Microsoft (`invalid_grant`, …) marks the account **Error – reconnect required**.
+  Network errors and `server_error` / `temporarily_unavailable` are transient: the run records them and the next run
+  retries.
+
 ## Loop prevention and conflicts
 
 - Records written by the sync are saved with the option `office365Sync`; the hooks ignore those saves.
@@ -82,10 +100,15 @@ name that Graph documents.
 ## Mail rules
 
 - Delta queries per folder (`inbox`, `sentitems`), with the first round filtered by `receivedDateTime ge <since>`.
-- Each new message is checked against EspoCRM by `internetMessageId` first: mail sent from EspoCRM, or already imported
-  by a colleague, is only shared with the user, without downloading it.
+- Each new message is checked against EspoCRM by `internetMessageId` first. Message-ID is chosen by the sender, so it
+  is never enough to grant access: an existing email is reused only if the user can already see it, or if the mailbox
+  copy matches it (sender address, subject, sent time within 10 minutes). A mismatch is skipped and logged.
+- Per folder the state keeps the cursor, the initial cut-off and a watermark (newest received time of a completed
+  page). If Graph invalidates the cursor, a new round starts 24 hours before the watermark, so mail received during
+  a long pause is not lost; duplicates are recognized by Message-ID.
 - New messages are fetched as MIME (`/messages/{id}/$value`) and imported through `Espo\Core\Mail\Importer`.
-- Work per run is capped by **Max Messages per Run**; the next run continues from the saved `nextLink`.
+- Work per run (every message examined, not only imports) is capped by **Max Messages per Run**, and pages are
+  requested no larger than the remaining budget; the next run continues from the saved `nextLink`.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

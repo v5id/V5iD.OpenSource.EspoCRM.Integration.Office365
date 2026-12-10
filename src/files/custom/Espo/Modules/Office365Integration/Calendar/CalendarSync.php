@@ -21,6 +21,7 @@ use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
+use Espo\Modules\Office365Integration\Sync\Lease;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\ORM\Entity;
@@ -67,7 +68,7 @@ class CalendarSync
         private Log $log,
     ) {}
 
-    public function push(Office365Account $account, GraphClient $client): int
+    public function push(Office365Account $account, GraphClient $client, ?Lease $lease = null): int
     {
         $count = 0;
 
@@ -76,6 +77,8 @@ class CalendarSync
             Office365SyncLink::RESOURCE_CALENDAR,
             self::PUSH_BATCH
         ) as $link) {
+            $lease?->renew();
+
             try {
                 $this->pushLink($account, $client, $link);
                 $count++;
@@ -99,7 +102,7 @@ class CalendarSync
 
         if (!$entity) {
             $this->deleteRemote($client, $link);
-            $this->linkRepository->remove($link);
+            $this->linkRepository->removeIfUnchanged($link);
 
             return;
         }
@@ -144,7 +147,8 @@ class CalendarSync
                 'value' => $entity->getEntityType() . ':' . $entity->getId(),
             ]];
 
-            $result = $client->post('/me/events', $payload);
+            // transactionId makes this create idempotent, so it may be retried after an ambiguous failure.
+            $result = $client->post('/me/events', $payload, [], true);
         }
 
         $link->set('descriptionHash', $descriptionHash);
@@ -171,7 +175,7 @@ class CalendarSync
         }
     }
 
-    public function pull(Office365Account $account, GraphClient $client): int
+    public function pull(Office365Account $account, GraphClient $client, ?Lease $lease = null): int
     {
         $state = $account->getSyncState(self::STATE_KEY);
         $this->masters = [];
@@ -206,6 +210,8 @@ class CalendarSync
         $processed = 0;
 
         while ($processed < self::PULL_BUDGET) {
+            $lease?->renew();
+
             try {
                 $page = $client->get($url, $query, $headers);
             } catch (GraphException $e) {

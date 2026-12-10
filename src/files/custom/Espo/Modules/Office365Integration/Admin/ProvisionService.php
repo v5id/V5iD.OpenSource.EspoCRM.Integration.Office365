@@ -136,8 +136,6 @@ class ProvisionService
             throw new BadRequest("The application (client) ID must be a GUID.");
         }
 
-        $discovery = $this->discover($tenant);
-
         $provider = $this->providerResolver->get();
 
         if (!$provider) {
@@ -148,6 +146,20 @@ class ProvisionService
         if ($clientSecret === '' && !$provider->getClientSecret()) {
             throw new BadRequest("A client secret is required.");
         }
+
+        // A stored secret belongs to the app registration it was entered for.
+        $clientChanged = $provider->getClientId() && strcasecmp((string) $provider->getClientId(), $clientId) !== 0;
+
+        if ($clientSecret === '' && $clientChanged) {
+            throw new BadRequest("The application (client) ID changed: enter the client secret of the new app.");
+        }
+
+        // Validate everything before anything is saved, so a rejected request leaves the configuration untouched.
+        if ($configureSso) {
+            $this->validateSso($clientId, $clientSecret);
+        }
+
+        $discovery = $this->discover($tenant);
 
         $provider->set([
             'name' => 'Microsoft 365',
@@ -195,10 +207,6 @@ class ProvisionService
     {
         $sameApp = strcasecmp((string) $this->config->get('oidcClientId'), $clientId) === 0;
 
-        if ($clientSecret === '' && !($sameApp && $this->config->get('oidcClientSecret'))) {
-            throw new BadRequest("Enter the client secret to configure Microsoft sign-in.");
-        }
-
         // Connection values: always derived from the tenant and the app registration.
         $params = [
             'oidcClientId' => $clientId,
@@ -226,6 +234,18 @@ class ProvisionService
         }
 
         $this->configWriter->setMultiple($params);
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function validateSso(string $clientId, string $clientSecret): void
+    {
+        $sameApp = strcasecmp((string) $this->config->get('oidcClientId'), $clientId) === 0;
+
+        if ($clientSecret === '' && !($sameApp && $this->config->get('oidcClientSecret'))) {
+            throw new BadRequest("Enter the client secret to configure Microsoft sign-in.");
+        }
     }
 
     /**

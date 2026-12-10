@@ -40,16 +40,28 @@ class MailImporter
         return $this->importer->import($message, $data);
     }
 
+    public const EXISTING_NONE = 'none';
+    public const EXISTING_VISIBLE = 'visible';
+    public const EXISTING_LINKED = 'linked';
+    public const EXISTING_MISMATCH = 'mismatch';
+
     /**
-     * If the message is already in EspoCRM, make sure the user can see it and return true. Avoids downloading
-     * MIME for mail EspoCRM sent itself or that another user already imported.
+     * Decide what to do with a message whose Message-ID may already exist in EspoCRM.
+     *
+     * Message-ID is chosen by the sender, so it is not proof that the user may see an existing record. An existing
+     * email is shared with the user only if they can already see it, or if the message in their mailbox matches it
+     * (sender, subject and sent time). A mismatch is not imported: EspoCRM's importer would also attach the user to
+     * the existing record by Message-ID.
+     *
+     * @param array{subject?: ?string, from?: ?string, sentDateTime?: ?string} $remote Metadata from Graph.
+     * @return self::EXISTING_* constant.
      */
-    public function linkExisting(string $internetMessageId, string $userId): bool
+    public function resolveExisting(string $internetMessageId, string $userId, array $remote): string
     {
         $internetMessageId = trim($internetMessageId);
 
         if ($internetMessageId === '') {
-            return false;
+            return self::EXISTING_NONE;
         }
 
         $bare = trim($internetMessageId, '<>');
@@ -61,17 +73,58 @@ class MailImporter
             ->findOne();
 
         if (!$email) {
-            return false;
+            return self::EXISTING_NONE;
         }
 
         $relation = $this->entityManager
             ->getRDBRepository(Email::ENTITY_TYPE)
             ->getRelation($email, 'users');
 
-        if (!$relation->isRelatedById($userId)) {
-            $relation->relateById($userId);
+        if ($relation->isRelatedById($userId)) {
+            return self::EXISTING_VISIBLE;
         }
 
-        return true;
+        $matches = self::matches(
+            $remote,
+            (string) $email->get('name'),
+            (string) $email->get('fromString'),
+            $email->get('dateSent')
+        );
+
+        if (!$matches) {
+            return self::EXISTING_MISMATCH;
+        }
+
+        $relation->relateById($userId);
+
+        return self::EXISTING_LINKED;
+    }
+
+    /**
+     * Whether the mailbox copy is the same message as the EspoCRM record: same sender address, same subject and a
+     * sent time within ten minutes.
+     *
+     * @param array{subject?: ?string, from?: ?string, sentDateTime?: ?string} $remote
+     */
+    public static function matches(array $remote, string $name, string $fromString, ?string $dateSent): bool
+    {
+        $from = strtolower(trim((string) ($remote['from'] ?? '')));
+
+        if ($from === '' || !str_contains(strtolower($fromString), $from)) {
+            return false;
+        }
+
+        $normalize = fn (string $v) => mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $v)));
+        $subject = $normalize((string) ($remote['subject'] ?? ''));
+
+        // EspoCRM stores at most 255 characters of the subject.
+        if (mb_substr($subject, 0, 250) !== mb_substr($normalize($name), 0, 250)) {
+            return false;
+        }
+
+        $sent = strtotime((string) ($remote['sentDateTime'] ?? ''));
+        $stored = $dateSent ? strtotime($dateSent . ' UTC') : false;
+
+        return $sent !== false && $stored !== false && abs($sent - $stored) <= 600;
     }
 }

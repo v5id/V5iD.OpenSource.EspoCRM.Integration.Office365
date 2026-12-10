@@ -107,30 +107,35 @@ class ChangeTracker
     }
 
     /**
-     * @param callable(Office365Account): bool $isWanted
+     * @param callable(Office365Account): bool $isWanted Whether the owner currently syncs this kind of record.
      */
     private function trackSave(Entity $entity, string $resource, callable $isWanted): void
     {
         $assignedUserId = $entity->get('assignedUserId');
 
-        $assignedAccount = $assignedUserId ?
-            $this->accountService->findConnectedByUserId($assignedUserId) : null;
+        // The owner's connection, whatever its state. Pausing a feature, an auth error or a disconnect must not look
+        // like a reassignment, or the owner's Outlook copy would be deleted.
+        $ownerAccount = $assignedUserId ? $this->accountService->findByUserIdCached($assignedUserId) : null;
 
-        if ($assignedAccount && !$isWanted($assignedAccount)) {
-            $assignedAccount = null;
-        }
-
-        $hasAssignedLink = false;
+        $hasOwnerLink = false;
 
         foreach ($this->linkRepository->findAllForTarget($entity->getEntityType(), $entity->getId()) as $link) {
-            $isAssignedLink = $assignedAccount && $link->getAccountId() === $assignedAccount->getId();
+            $isOwnerLink = $ownerAccount && $link->getAccountId() === $ownerAccount->getId();
 
-            if ($isAssignedLink) {
-                $hasAssignedLink = true;
+            if ($isOwnerLink) {
+                $hasOwnerLink = true;
+
+                // Queue the edit (it is sent once the owner's sync runs again). This also cancels a deletion queued by
+                // an earlier reassignment away from this owner (A -> B -> A before the job ran).
+                if ($link->isPushable()) {
+                    $this->linkRepository->markPending($link, Office365SyncLink::ACTION_PUSH);
+                }
+
+                continue;
             }
 
             // Reassigned away from the user who received the EspoCRM-created copy: remove that copy.
-            if (!$isAssignedLink && $link->getOrigin() === Office365SyncLink::ORIGIN_ESPO) {
+            if ($link->getOrigin() === Office365SyncLink::ORIGIN_ESPO) {
                 if ($link->getRemoteId()) {
                     $this->linkRepository->markPending($link, Office365SyncLink::ACTION_DELETE);
                 } else {
@@ -145,9 +150,15 @@ class ChangeTracker
             }
         }
 
-        if ($assignedAccount && !$hasAssignedLink) {
+        // A new copy only for an owner who is connected and syncs this kind of record now.
+        if (
+            !$hasOwnerLink &&
+            $ownerAccount &&
+            $ownerAccount->getStatus() === Office365Account::STATUS_CONNECTED &&
+            $isWanted($ownerAccount)
+        ) {
             $this->linkRepository->create(
-                $assignedAccount->getId(),
+                $ownerAccount->getId(),
                 $resource,
                 $entity->getEntityType(),
                 $entity->getId(),

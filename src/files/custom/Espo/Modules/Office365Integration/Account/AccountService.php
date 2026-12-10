@@ -24,6 +24,8 @@ use Espo\ORM\Name\Attribute;
  */
 class AccountService
 {
+    public const LEASE_MINUTES = 10;
+
     /** @var array<string, ?Office365Account> */
     private array $connectedCache = [];
 
@@ -94,24 +96,46 @@ class AccountService
         return $account;
     }
 
+    /** @var array<string, ?Office365Account> */
+    private array $ownerCache = [];
+
+    /**
+     * The user's connection whatever its status (paused, disconnected, error), cached for the request. Change
+     * tracking needs ownership independent of whether syncing is currently possible.
+     */
+    public function findByUserIdCached(string $userId): ?Office365Account
+    {
+        if (!array_key_exists($userId, $this->ownerCache)) {
+            $this->ownerCache[$userId] = $this->findByUserId($userId);
+        }
+
+        return $this->ownerCache[$userId];
+    }
+
     public function clearCache(): void
     {
         $this->connectedCache = [];
+        $this->ownerCache = [];
     }
 
     /**
-     * Atomically take the per-account sync lock. Prevents a manual "Sync now" job and the scheduled job from
-     * processing the same account concurrently.
+     * Atomically take the per-account sync lock (a lease). Prevents a manual "Sync now" job and the scheduled job
+     * from processing the same account concurrently.
+     *
+     * @return ?string An ownership token, or null if another run holds an unexpired lease.
      */
-    public function acquireLock(string $id, int $minutes = 20): bool
+    public function acquireLock(string $id, int $minutes = self::LEASE_MINUTES): ?string
     {
         $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
-        $until = $now->add(new DateInterval('PT' . $minutes . 'M'));
+        $token = bin2hex(random_bytes(16));
 
         $query = $this->entityManager->getQueryBuilder()
             ->update()
             ->in(Office365Account::ENTITY_TYPE)
-            ->set(['syncLockedUntil' => $until->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT)])
+            ->set([
+                'syncLockedUntil' => $this->until($minutes),
+                'syncLockToken' => $token,
+            ])
             ->where([
                 Attribute::ID => $id,
                 'OR' => [
@@ -121,21 +145,63 @@ class AccountService
             ])
             ->build();
 
-        $statement = $this->entityManager->getQueryExecutor()->execute($query);
-
-        return $statement->rowCount() === 1;
+        return $this->entityManager->getQueryExecutor()->execute($query)->rowCount() === 1 ? $token : null;
     }
 
-    public function releaseLock(string $id): void
+    /**
+     * Extend the lease, only if this run still owns it.
+     */
+    public function renewLock(string $id, string $token, int $minutes = self::LEASE_MINUTES): bool
     {
         $query = $this->entityManager->getQueryBuilder()
             ->update()
             ->in(Office365Account::ENTITY_TYPE)
-            ->set(['syncLockedUntil' => null])
-            ->where([Attribute::ID => $id])
+            ->set(['syncLockedUntil' => $this->until($minutes)])
+            ->where([
+                Attribute::ID => $id,
+                'syncLockToken' => $token,
+            ])
             ->build();
 
         $this->entityManager->getQueryExecutor()->execute($query);
+
+        // Not rowCount(): MySQL counts only rows whose values changed, and a renewal within the same second writes
+        // the same expiry. Ownership is what matters.
+        return $this->entityManager
+            ->getRDBRepository(Office365Account::ENTITY_TYPE)
+            ->where([
+                Attribute::ID => $id,
+                'syncLockToken' => $token,
+            ])
+            ->count() === 1;
+    }
+
+    /**
+     * Release the lease, only if this run still owns it, so a run whose lease expired cannot unlock a newer run.
+     */
+    public function releaseLock(string $id, string $token): void
+    {
+        $query = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365Account::ENTITY_TYPE)
+            ->set([
+                'syncLockedUntil' => null,
+                'syncLockToken' => null,
+            ])
+            ->where([
+                Attribute::ID => $id,
+                'syncLockToken' => $token,
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
+    }
+
+    private function until(int $minutes): string
+    {
+        return (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+            ->add(new DateInterval('PT' . $minutes . 'M'))
+            ->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
     }
 
     /**

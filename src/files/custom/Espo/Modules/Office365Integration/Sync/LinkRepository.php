@@ -13,12 +13,16 @@ namespace Espo\Modules\Office365Integration\Sync;
 use Espo\Core\Field\DateTime;
 use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Expression;
 
 /**
  * Persistence for EspoCRM record <-> Microsoft 365 item mappings.
  */
 class LinkRepository
 {
+    private const MAX_ATTEMPTS = 5;
+
     public function __construct(private EntityManager $entityManager) {}
 
     public function findByRemoteId(string $accountId, string $resource, string $remoteId): ?Office365SyncLink
@@ -126,42 +130,162 @@ class LinkRepository
         return $link;
     }
 
+    /**
+     * Queue work for a link. Every call is a new local change: the revision always advances (even when the action is
+     * already queued) and the retry budget starts again.
+     */
     public function markPending(Office365SyncLink $link, string $action): void
     {
-        if ($link->getPendingAction() === $action) {
-            return;
-        }
+        $query = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set([
+                'pendingAction' => $action,
+                'errorCount' => 0,
+                'localRevision' => Expression::add(Expression::column('localRevision'), 1),
+            ])
+            ->where([Attribute::ID => $link->getId()])
+            ->build();
 
-        $link->set('pendingAction', $action);
-        $this->entityManager->saveEntity($link);
+        $this->entityManager->getQueryExecutor()->execute($query);
+
+        $this->reloadState($link);
     }
 
-    public function markSynced(Office365SyncLink $link, ?string $remoteId, ?string $changeKey): void
+    /**
+     * Record a completed sync. Remote fields (and anything else set on the link) are always stored; the pending
+     * work is cleared only if no newer local change was queued while the Graph request was running.
+     *
+     * @return bool Whether the pending work was cleared.
+     */
+    public function markSynced(Office365SyncLink $link, ?string $remoteId, ?string $changeKey): bool
     {
+        $expectedRevision = (int) $link->getFetched('localRevision');
+
         $link->set([
             'remoteId' => $remoteId,
             'remoteChangeKey' => $changeKey,
-            'pendingAction' => Office365SyncLink::ACTION_NONE,
             'lastSyncedAt' => DateTime::createNow()->toString(),
             'lastError' => null,
         ]);
 
+        // Only changed attributes are written, so this cannot overwrite pendingAction / localRevision.
+        $link->clear('pendingAction');
+        $link->clear('localRevision');
+        $link->clear('errorCount');
+
         $this->entityManager->saveEntity($link);
+
+        $query = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set([
+                'pendingAction' => Office365SyncLink::ACTION_NONE,
+                'errorCount' => 0,
+            ])
+            ->where([
+                Attribute::ID => $link->getId(),
+                'localRevision' => $expectedRevision,
+            ])
+            ->build();
+
+        $cleared = $this->entityManager->getQueryExecutor()->execute($query)->rowCount() === 1;
+
+        $this->reloadState($link);
+
+        return $cleared || $link->getPendingAction() === Office365SyncLink::ACTION_NONE;
     }
 
     public function markError(Office365SyncLink $link, string $error): void
     {
-        $link->set([
-            'lastError' => mb_substr($error, 0, 1000),
-            'errorCount' => ((int) $link->get('errorCount')) + 1,
-        ]);
+        $expectedRevision = (int) $link->getFetched('localRevision');
 
-        // Stop retrying a record that keeps failing; it is retried when it changes again.
-        if ((int) $link->get('errorCount') >= 5) {
-            $link->set('pendingAction', Office365SyncLink::ACTION_NONE);
+        $query = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set([
+                'lastError' => mb_substr($error, 0, 1000),
+                'errorCount' => Expression::add(Expression::column('errorCount'), 1),
+            ])
+            ->where([Attribute::ID => $link->getId()])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
+
+        // Stop retrying a change that keeps failing; a newer change gets a fresh budget (see markPending).
+        $giveUp = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set(['pendingAction' => Office365SyncLink::ACTION_NONE])
+            ->where([
+                Attribute::ID => $link->getId(),
+                'localRevision' => $expectedRevision,
+                'errorCount>=' => self::MAX_ATTEMPTS,
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($giveUp);
+
+        $this->reloadState($link);
+    }
+
+    /**
+     * Drop a link after its remote item was deleted, unless a newer local change arrived meanwhile (e.g. the record
+     * was restored or reassigned back). In that case the link stays queued and its remote item is recreated.
+     *
+     * @return bool Whether the link was removed.
+     */
+    public function removeIfUnchanged(Office365SyncLink $link): bool
+    {
+        $expectedRevision = (int) $link->getFetched('localRevision');
+
+        $delete = $this->entityManager->getQueryBuilder()
+            ->delete()
+            ->from(Office365SyncLink::ENTITY_TYPE)
+            ->where([
+                Attribute::ID => $link->getId(),
+                'localRevision' => $expectedRevision,
+            ])
+            ->build();
+
+        if ($this->entityManager->getQueryExecutor()->execute($delete)->rowCount() === 1) {
+            return true;
         }
 
-        $this->entityManager->saveEntity($link);
+        $forget = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set([
+                'remoteId' => null,
+                'remoteChangeKey' => null,
+            ])
+            ->where([Attribute::ID => $link->getId()])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($forget);
+
+        return false;
+    }
+
+    /**
+     * Refresh the queue-related attributes from the database (they are changed by atomic updates).
+     */
+    private function reloadState(Office365SyncLink $link): void
+    {
+        $row = $this->entityManager
+            ->getRDBRepository(Office365SyncLink::ENTITY_TYPE)
+            ->select(['id', 'pendingAction', 'localRevision', 'errorCount', 'remoteId', 'remoteChangeKey', 'lastError'])
+            ->where([Attribute::ID => $link->getId()])
+            ->findOne();
+
+        if (!$row) {
+            return;
+        }
+
+        foreach (['pendingAction', 'localRevision', 'errorCount', 'remoteId', 'remoteChangeKey', 'lastError'] as $name) {
+            $link->set($name, $row->get($name));
+            $link->setFetched($name, $row->get($name));
+        }
     }
 
     public function remove(Office365SyncLink $link): void

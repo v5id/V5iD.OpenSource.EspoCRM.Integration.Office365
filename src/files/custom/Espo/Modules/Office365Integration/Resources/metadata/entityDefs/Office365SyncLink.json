@@ -54,6 +54,10 @@
             "default": "",
             "maxLength": 16
         },
+        "localRevision": {
+            "type": "int",
+            "default": 0
+        },
         "descriptionHash": {
             "type": "varchar",
             "maxLength": 40

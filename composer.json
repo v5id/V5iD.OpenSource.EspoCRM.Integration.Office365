@@ -7,8 +7,9 @@
         "php": ">=8.3"
     },
     "require-dev": {
+        "guzzlehttp/guzzle": "^7.8",
         "phpunit/phpunit": "^9.6 || ^10 || ^11",
-        "guzzlehttp/guzzle": "^7.8"
+        "symfony/mailer": "^7.0"
     },
     "autoload-dev": {
         "psr-4": {
