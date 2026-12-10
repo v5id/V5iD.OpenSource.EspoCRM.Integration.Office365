@@ -38,6 +38,11 @@
             "maxLength": 64,
             "readOnly": true
         },
+        "activeMsUserId": {
+            "type": "varchar",
+            "maxLength": 64,
+            "readOnly": true
+        },
         "msEmail": {
             "type": "varchar",
             "maxLength": 255,
@@ -167,6 +172,12 @@
         "status": {
             "columns": [
                 "status"
+            ]
+        },
+        "activeMsUserId": {
+            "type": "unique",
+            "columns": [
+                "activeMsUserId"
             ]
         }
     }

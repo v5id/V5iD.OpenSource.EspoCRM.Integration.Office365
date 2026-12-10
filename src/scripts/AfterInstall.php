@@ -27,9 +27,50 @@ class AfterInstall
         /** @var EntityManager $entityManager */
         $entityManager = $container->getByClass(EntityManager::class);
 
+        $this->fillActiveIdentity($entityManager, $container);
         $this->restoreEmailAccounts($entityManager);
         $this->ensureScheduledJob($entityManager);
         $this->writeDefaultConfig($container);
+    }
+
+    /**
+     * 0.1.11 added `activeMsUserId` (unique; set by a hook on save). Fill it for existing connections, oldest first.
+     * If an earlier version let two users connect the same mailbox, the later connection is disconnected, so the
+     * mailbox stays connected to one EspoCRM user only.
+     */
+    private function fillActiveIdentity(EntityManager $entityManager, Container $container): void
+    {
+        $pdo = $entityManager->getPDO();
+
+        $rows = $pdo->query(
+            "SELECT id, ms_user_id FROM office365_account " .
+            "WHERE deleted = 0 AND status <> 'Disconnected' AND ms_user_id IS NOT NULL AND ms_user_id <> '' " .
+            "AND active_ms_user_id IS NULL ORDER BY connected_at, created_at, id"
+        )->fetchAll(PDO::FETCH_NUM);
+
+        $set = $pdo->prepare('UPDATE office365_account SET active_ms_user_id = ? WHERE id = ?');
+        $disconnect = $pdo->prepare(
+            "UPDATE office365_account SET status = 'Disconnected', last_error = ? WHERE id = ?"
+        );
+
+        foreach ($rows as [$id, $msUserId]) {
+            try {
+                $set->execute([$msUserId, $id]);
+            } catch (PDOException $e) {
+                if (!Espo\Modules\Office365Integration\Util\DuplicateKey::is($e)) {
+                    throw $e;
+                }
+
+                $disconnect->execute([
+                    'This Microsoft 365 mailbox is connected to another EspoCRM user. Connect your own mailbox.',
+                    $id,
+                ]);
+
+                $container->getByClass(Espo\Core\Utils\Log::class)->warning(
+                    "Office365: disconnected account $id: its mailbox is already connected to another user."
+                );
+            }
+        }
     }
 
     /**

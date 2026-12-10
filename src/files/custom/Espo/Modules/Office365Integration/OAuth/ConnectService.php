@@ -28,6 +28,7 @@ use Espo\Modules\Office365Integration\Graph\AuthException;
 use Espo\Modules\Office365Integration\Graph\GraphClientFactory;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Mail\EmailAccountManager;
+use Espo\Modules\Office365Integration\Util\DuplicateKey;
 use Espo\ORM\EntityManager;
 use Espo\Tools\OAuth\ConfigDataProvider as OAuthConfigDataProvider;
 use GuzzleHttp\Exception\GuzzleException;
@@ -168,7 +169,16 @@ class ConnectService
             $this->entityManager->saveEntity($account);
         };
 
-        $this->entityManager->getTransactionManager()->run($switch);
+        try {
+            $this->entityManager->getTransactionManager()->run($switch);
+        } catch (Throwable $e) {
+            if (DuplicateKey::is($e)) {
+                // Another user connected the same mailbox meanwhile (unique activeMsUserId); nothing was kept.
+                throw new Conflict("This Microsoft 365 account is already connected to another EspoCRM user.");
+            }
+
+            throw $e;
+        }
 
         $this->accountService->clearCache();
 
@@ -210,6 +220,10 @@ class ConnectService
         $account->set([
             'status' => Office365Account::STATUS_DISCONNECTED,
             'lastError' => null,
+            // Cancel a sign-in still in progress, so its callback cannot reconnect the account afterwards.
+            'authStateHash' => null,
+            'authVerifier' => null,
+            'authStartedAt' => null,
         ]);
 
         $this->entityManager->saveEntity($account);

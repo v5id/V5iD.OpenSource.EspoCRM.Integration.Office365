@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.11 – 2026-12-10
+
+Fixes from the eighth code review of PR #1.
+
+- One Microsoft 365 mailbox can be connected to only one EspoCRM user, now enforced by the database: a new
+  `activeMsUserId` column (unique index) holds the Microsoft user ID while the connection is not Disconnected. Two
+  users finishing the connection at the same moment no longer both succeed; the second gets the "already connected"
+  conflict and nothing of its attempt is kept. On upgrade, if an earlier version let two users connect the same
+  mailbox, the later connection is disconnected with a message to connect their own mailbox (logged).
+- Disconnecting cancels a sign-in still in progress, so its callback can no longer reconnect the account.
+- Calendar: when a recurring series changes in Outlook, the lease is renewed for every occurrence updated, not only
+  once for the series.
+
 ## 0.1.10 – 2026-12-10
 
 Fixes from the seventh code review of PR #1.

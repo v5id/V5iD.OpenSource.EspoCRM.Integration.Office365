@@ -269,7 +269,7 @@ class CalendarSync
                 $lease?->renew();
 
                 try {
-                    $this->processRemote($account, $client, $event, $state);
+                    $this->processRemote($account, $client, $event, $state, $lease);
                 } catch (MappingException $e) {
                     $this->log->warning("Office365: skipped event {$event['id']}: {$e->getMessage()}");
                 }
@@ -303,7 +303,13 @@ class CalendarSync
      * @param array<string, mixed> $event
      * @param array<string, mixed> $state
      */
-    private function processRemote(Office365Account $account, GraphClient $client, array $event, array $state): void
+    private function processRemote(
+        Office365Account $account,
+        GraphClient $client,
+        array $event,
+        array $state,
+        ?Lease $lease = null,
+    ): void
     {
         $remoteId = (string) ($event['id'] ?? '');
 
@@ -323,7 +329,7 @@ class CalendarSync
 
         if (($event['type'] ?? null) === 'seriesMaster') {
             // The series itself is not a meeting; a change to it is passed on to its occurrences.
-            $this->handleSeriesMaster($account, $event);
+            $this->handleSeriesMaster($account, $event, $lease);
 
             return;
         }
@@ -542,7 +548,7 @@ class CalendarSync
      *
      * @param array<string, mixed> $master
      */
-    private function handleSeriesMaster(Office365Account $account, array $master): void
+    private function handleSeriesMaster(Office365Account $account, array $master, ?Lease $lease = null): void
     {
         $links = $this->entityManager
             ->getRDBRepository(Office365SyncLink::ENTITY_TYPE)
@@ -559,6 +565,9 @@ class CalendarSync
         );
 
         foreach ($links as $link) {
+            // One series can fan out to many occurrences, each a CRM save: keep the lease for all of them.
+            $lease?->renew();
+
             /** @var Office365SyncLink $link */
             if ($link->getPendingAction() !== Office365SyncLink::ACTION_NONE) {
                 continue;
