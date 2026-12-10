@@ -61,4 +61,30 @@ class TenantValidatorTest extends TestCase
         $this->assertTrue(TenantValidator::isMultiTenantAlias('consumers'));
         $this->assertFalse(TenantValidator::isMultiTenantAlias('contoso.onmicrosoft.com'));
     }
+
+    public function testRejectsIssuerOnUntrustedHost(): void
+    {
+        foreach ([
+            'https://untrusted.example/' . self::TENANT . '/v2.0',
+            'https://login.microsoftonline.com.evil.test/' . self::TENANT . '/v2.0',
+            'https://evil.test/login.microsoftonline.com/' . self::TENANT . '/v2.0',
+            'http://login.microsoftonline.com/' . self::TENANT . '/v2.0',
+            'https://login.microsoftonline.com:8443/' . self::TENANT . '/v2.0',
+            'https://user@login.microsoftonline.com/' . self::TENANT . '/v2.0',
+        ] as $iss) {
+            $this->assertFalse(TenantValidator::isValid(self::TENANT, self::TENANT, $iss), $iss);
+        }
+    }
+
+    public function testRejectsUnexpectedIssuerShape(): void
+    {
+        foreach ([
+            'https://login.microsoftonline.com/' . self::TENANT . '/',
+            'https://login.microsoftonline.com/' . self::TENANT . '/v2.0/extra',
+            'https://login.microsoftonline.com/' . self::TENANT . '/v2.0?x=1',
+            'https://sts.windows.net/' . self::TENANT . '/v2.0',
+        ] as $iss) {
+            $this->assertFalse(TenantValidator::isValid(self::TENANT, self::TENANT, $iss), $iss);
+        }
+    }
 }

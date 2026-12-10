@@ -77,6 +77,14 @@ class Office365SyncLink extends Entity
     /**
      * Whether EspoCRM changes to the record should be written to Microsoft 365 through this link.
      */
+    /**
+     * Whether a remote item may exist: a known remote ID, or a create whose response was lost.
+     */
+    public function mayExistRemotely(): bool
+    {
+        return (bool) $this->getRemoteId() || (bool) $this->get('createKey');
+    }
+
     public function isPushable(): bool
     {
         // Contacts live in a dedicated folder owned by the integration: always two-way.

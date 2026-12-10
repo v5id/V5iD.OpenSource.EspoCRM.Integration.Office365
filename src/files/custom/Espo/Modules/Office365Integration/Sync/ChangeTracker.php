@@ -95,7 +95,7 @@ class ChangeTracker
 
         $this->safely(function () use ($entity) {
             foreach ($this->linkRepository->findAllForTarget($entity->getEntityType(), $entity->getId()) as $link) {
-                if ($link->isPushable() && $link->getRemoteId()) {
+                if ($link->isPushable() && $link->mayExistRemotely()) {
                     $this->linkRepository->markPending($link, Office365SyncLink::ACTION_DELETE);
 
                     continue;
@@ -136,7 +136,7 @@ class ChangeTracker
 
             // Reassigned away from the user who received the EspoCRM-created copy: remove that copy.
             if ($link->getOrigin() === Office365SyncLink::ORIGIN_ESPO) {
-                if ($link->getRemoteId()) {
+                if ($link->mayExistRemotely()) {
                     $this->linkRepository->markPending($link, Office365SyncLink::ACTION_DELETE);
                 } else {
                     $this->linkRepository->remove($link);

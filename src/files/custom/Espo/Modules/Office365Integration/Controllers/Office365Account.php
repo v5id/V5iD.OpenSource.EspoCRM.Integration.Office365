@@ -17,12 +17,20 @@ use Espo\Core\Exceptions\Forbidden;
 use stdClass;
 
 /**
- * Read-only record API for administrators (the scope has no ACL, so regular users have no access). Connections
- * are changed only through the Office365/* actions, which apply the side effects (backfill, cleanup, the managed
- * email account).
+ * Read-only record API for administrators. Connections are changed only through the Office365/* actions, which
+ * apply the side effects (backfill, cleanup, the managed email account).
  */
 class Office365Account extends Record
 {
+    /**
+     * Administrators only. The scope also has ACL disabled, which already denies regular users; this states it
+     * explicitly so it does not depend on that default.
+     */
+    protected function checkAccess(): bool
+    {
+        return $this->user->isAdmin();
+    }
+
     public function postActionCreate(Request $request, Response $response): stdClass
     {
         throw new Forbidden("Read-only.");

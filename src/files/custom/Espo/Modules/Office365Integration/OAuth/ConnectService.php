@@ -23,6 +23,7 @@ use Espo\Entities\User;
 use Espo\Modules\Office365Integration\Account\AccountService;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
 use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
+use Espo\Modules\Office365Integration\Graph\AuthException;
 use Espo\Modules\Office365Integration\Graph\GraphClientFactory;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Mail\EmailAccountManager;
@@ -32,6 +33,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Provider\GenericProvider;
 use League\OAuth2\Client\Token\AccessTokenInterface;
+use Throwable;
 
 /**
  * Per-user authorization-code flow with `state` and PKCE.
@@ -131,28 +133,21 @@ class ConnectService
         $tokens = $this->exchangeCode($provider, $code, $verifier);
 
         $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
+        $isNewTokenRecord = $oAuthAccount->isNew();
+
         $this->setTokens($oAuthAccount, $tokens);
         $this->entityManager->saveEntity($oAuthAccount);
 
+        $me = [];
+
         try {
-            $me = $this->graphClientFactory
-                ->createForOAuthAccount($oAuthAccount->getId())
-                ->get('/me', ['$select' => 'id,displayName,mail,userPrincipalName']);
-        } catch (GraphException $e) {
-            $this->clearTokens($oAuthAccount);
+            $msUserId = $this->verifyProfile($oAuthAccount, $account, $me);
+        } catch (Throwable $e) {
+            // The tokens just stored belong to a connection that is not being made: do not keep them.
+            $this->discardTokens($oAuthAccount, $isNewTokenRecord);
 
-            throw new Error("Could not read the Microsoft 365 profile: " . $e->getMessage());
+            throw $e;
         }
-
-        $msUserId = (string) ($me['id'] ?? '');
-
-        if ($msUserId === '') {
-            $this->clearTokens($oAuthAccount);
-
-            throw new Error("Microsoft 365 profile has no ID.");
-        }
-
-        $this->assertNotConnectedElsewhere($msUserId, $account);
 
         if ($account->getMsUserId() && $account->getMsUserId() !== $msUserId) {
             // A different mailbox: previous mappings and delta tokens are meaningless now.
@@ -328,6 +323,50 @@ class ConnectService
     }
 
     /**
+     * Read the Microsoft 365 profile with the new tokens and check the mailbox may be connected to this user.
+     *
+     * @param-out array<string, mixed> $me
+     * @return string The Microsoft 365 user ID.
+     * @throws Error
+     * @throws Conflict
+     */
+    private function verifyProfile(OAuthAccount $oAuthAccount, Office365Account $account, mixed &$me): string
+    {
+        try {
+            $me = $this->graphClientFactory
+                ->createForOAuthAccount($oAuthAccount->getId())
+                ->get('/me', ['$select' => 'id,displayName,mail,userPrincipalName']);
+        } catch (GraphException|AuthException $e) {
+            throw new Error("Could not read the Microsoft 365 profile: " . $e->getMessage());
+        }
+
+        $msUserId = (string) ($me['id'] ?? '');
+
+        if ($msUserId === '') {
+            throw new Error("Microsoft 365 profile has no ID.");
+        }
+
+        $this->assertNotConnectedElsewhere($msUserId, $account);
+
+        return $msUserId;
+    }
+
+    /**
+     * Remove tokens stored for a connection that failed: a token record created for it is deleted; an existing one
+     * (whose tokens were just overwritten) is emptied.
+     */
+    private function discardTokens(OAuthAccount $oAuthAccount, bool $isNewTokenRecord): void
+    {
+        if ($isNewTokenRecord) {
+            $this->entityManager->getRDBRepository(OAuthAccount::ENTITY_TYPE)->deleteFromDb($oAuthAccount->getId());
+
+            return;
+        }
+
+        $this->clearTokens($oAuthAccount);
+    }
+
+    /**
      * @throws Conflict
      */
     private function assertNotConnectedElsewhere(string $msUserId, Office365Account $account): void
@@ -342,16 +381,6 @@ class ConnectService
             ->findOne();
 
         if ($other) {
-            if ($account->getOAuthAccountId()) {
-                /** @var ?OAuthAccount $oAuthAccount */
-                $oAuthAccount = $this->entityManager
-                    ->getEntityById(OAuthAccount::ENTITY_TYPE, $account->getOAuthAccountId());
-
-                if ($oAuthAccount) {
-                    $this->clearTokens($oAuthAccount);
-                }
-            }
-
             throw new Conflict("This Microsoft 365 account is already connected to another EspoCRM user.");
         }
     }

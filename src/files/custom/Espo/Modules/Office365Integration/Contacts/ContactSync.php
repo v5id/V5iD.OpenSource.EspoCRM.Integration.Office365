@@ -21,6 +21,7 @@ use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
+use Espo\Modules\Office365Integration\Sync\CreateReconciler;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\Modules\Office365Integration\Util\AddressBook;
@@ -53,6 +54,7 @@ class ContactSync
         private EmailAddressSaver $emailAddressSaver,
         private PhoneNumberSaver $phoneNumberSaver,
         private AddressBook $addressBook,
+        private CreateReconciler $createReconciler,
         private Log $log,
     ) {}
 
@@ -140,9 +142,22 @@ class ContactSync
             $this->entityManager->getEntityById('Contact', $link->getTargetId());
 
         if (!$entity) {
-            if ($link->getRemoteId()) {
+            $remoteId = $link->getRemoteId();
+
+            if (!$remoteId && $link->get('createKey')) {
+                // Deleted in EspoCRM before a lost create was confirmed: remove what that create made.
+                $created = $this->createReconciler->findCreated(
+                    $client,
+                    '/me/contactFolders/' . rawurlencode($folderId) . '/contacts',
+                    (string) $link->get('createKey')
+                );
+
+                $remoteId = $created ? (string) $created['id'] : null;
+            }
+
+            if ($remoteId) {
                 try {
-                    $client->delete('/me/contacts/' . rawurlencode($link->getRemoteId()));
+                    $client->delete('/me/contacts/' . rawurlencode($remoteId));
                 } catch (GraphException $e) {
                     if (!$e->isNotFound()) {
                         throw $e;
@@ -171,7 +186,19 @@ class ContactSync
         }
 
         if (!$result) {
-            $result = $client->post('/me/contactFolders/' . rawurlencode($folderId) . '/contacts', $payload);
+            $collection = '/me/contactFolders/' . rawurlencode($folderId) . '/contacts';
+            [$createKey, $isRetry] = $this->linkRepository->prepareCreate($link);
+
+            // A create is not idempotent: if an earlier attempt's response was lost, update that contact instead.
+            $existing = $isRetry ? $this->createReconciler->findCreated($client, $collection, $createKey) : null;
+
+            if ($existing) {
+                $result = $client->patch('/me/contacts/' . rawurlencode((string) $existing['id']), $payload);
+            } else {
+                $payload['singleValueExtendedProperties'] = [CreateReconciler::marker($createKey)];
+
+                $result = $client->post($collection, $payload);
+            }
         }
 
         $this->linkRepository->markSynced(
@@ -220,7 +247,7 @@ class ContactSync
 
             foreach ($page['value'] ?? [] as $contact) {
                 if (is_array($contact)) {
-                    $this->processRemote($account, $contact);
+                    $this->processRemote($account, $client, $contact);
                     $processed++;
                 }
             }
@@ -247,7 +274,7 @@ class ContactSync
     /**
      * @param array<string, mixed> $contact
      */
-    private function processRemote(Office365Account $account, array $contact): void
+    private function processRemote(Office365Account $account, GraphClient $client, array $contact): void
     {
         $remoteId = (string) ($contact['id'] ?? '');
 
@@ -259,7 +286,8 @@ class ContactSync
 
         if (isset($contact['@removed'])) {
             if ($link) {
-                $this->linkRepository->remove($link);
+                // A local change already queued wins: the contact is recreated in Outlook by the next push.
+                $this->linkRepository->removeAfterRemoteDelete($link);
             }
 
             return;
@@ -278,7 +306,10 @@ class ContactSync
             $entity = $this->entityManager->getEntityById('Contact', $link->getTargetId());
 
             if (!$entity) {
-                $this->linkRepository->remove($link);
+                if (!$this->linkRepository->removeIfUnchanged($link)) {
+                    return;
+                }
+
                 $link = null;
             } else {
                 $this->save($account, $entity, ContactMapper::fromGraph($contact), false);
@@ -286,6 +317,20 @@ class ContactSync
 
                 return;
             }
+        }
+
+        $ownCreate = $this->createReconciler->matchUnlinked(
+            $client,
+            $account->getId(),
+            Office365SyncLink::RESOURCE_CONTACTS,
+            '/me/contacts/' . rawurlencode($remoteId)
+        );
+
+        if ($ownCreate) {
+            // Created by a push whose response was lost: not a new Outlook contact. The queued push updates it.
+            $this->linkRepository->attachRemote($ownCreate, $remoteId);
+
+            return;
         }
 
         $mapped = ContactMapper::fromGraph($contact);

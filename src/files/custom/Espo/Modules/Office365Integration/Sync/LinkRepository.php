@@ -169,6 +169,11 @@ class LinkRepository
             'lastError' => null,
         ]);
 
+        if ($remoteId) {
+            // The create (if any) is confirmed; a later recreate gets a fresh key.
+            $link->set('createKey', null);
+        }
+
         // Only changed attributes are written, so this cannot overwrite pendingAction / localRevision.
         $link->clear('pendingAction');
         $link->clear('localRevision');
@@ -252,19 +257,127 @@ class LinkRepository
             return true;
         }
 
+        $this->forgetRemote($link);
+
+        return false;
+    }
+
+    /**
+     * The remote item was deleted in Microsoft 365. A local change already queued for a pushable link wins: the
+     * link is kept without its remote ID, so the next push recreates the item. Otherwise the link is dropped, unless
+     * a newer local change arrives while this runs (see removeIfUnchanged).
+     *
+     * @return bool Whether the link was removed.
+     */
+    public function removeAfterRemoteDelete(Office365SyncLink $link): bool
+    {
+        if ($link->getPendingAction() === Office365SyncLink::ACTION_PUSH && $link->isPushable()) {
+            $this->forgetRemote($link);
+
+            return false;
+        }
+
+        return $this->removeIfUnchanged($link);
+    }
+
+    private function forgetRemote(Office365SyncLink $link): void
+    {
         $forget = $this->entityManager->getQueryBuilder()
             ->update()
             ->in(Office365SyncLink::ENTITY_TYPE)
             ->set([
                 'remoteId' => null,
                 'remoteChangeKey' => null,
+                'createKey' => null,
             ])
             ->where([Attribute::ID => $link->getId()])
             ->build();
 
         $this->entityManager->getQueryExecutor()->execute($forget);
 
-        return false;
+        foreach (['remoteId', 'remoteChangeKey', 'createKey'] as $name) {
+            $link->set($name, null);
+            $link->setFetched($name, null);
+        }
+    }
+
+    /**
+     * The key identifying this link's create request, stored before the request is sent so it survives a lost
+     * response. Retries of the same create reuse it.
+     *
+     * @return array{string, bool} The key, and whether an earlier attempt may already have created the item.
+     */
+    public function prepareCreate(Office365SyncLink $link): array
+    {
+        $key = (string) $link->get('createKey');
+
+        if ($key !== '') {
+            return [$key, true];
+        }
+
+        $key = bin2hex(random_bytes(16));
+
+        $query = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set(['createKey' => $key])
+            ->where([Attribute::ID => $link->getId()])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
+
+        $link->set('createKey', $key);
+        $link->setFetched('createKey', $key);
+
+        return [$key, false];
+    }
+
+    public function hasUnconfirmedCreates(string $accountId, string $resource): bool
+    {
+        return $this->entityManager
+            ->getRDBRepository(Office365SyncLink::ENTITY_TYPE)
+            ->where([
+                'office365AccountId' => $accountId,
+                'resource' => $resource,
+                'createKey!=' => null,
+                'remoteId' => null,
+            ])
+            ->count() > 0;
+    }
+
+    public function findUnconfirmedCreate(string $accountId, string $resource, string $createKey): ?Office365SyncLink
+    {
+        /** @var ?Office365SyncLink */
+        return $this->entityManager
+            ->getRDBRepository(Office365SyncLink::ENTITY_TYPE)
+            ->where([
+                'office365AccountId' => $accountId,
+                'resource' => $resource,
+                'createKey' => $createKey,
+                'remoteId' => null,
+            ])
+            ->findOne();
+    }
+
+    /**
+     * Record the remote ID of an item whose create response was lost. Pending work stays queued, so the next push
+     * updates the item with the current EspoCRM data.
+     */
+    public function attachRemote(Office365SyncLink $link, string $remoteId): void
+    {
+        $query = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set([
+                'remoteId' => $remoteId,
+                'createKey' => null,
+            ])
+            ->where([Attribute::ID => $link->getId()])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
+
+        $this->reloadState($link);
     }
 
     /**
@@ -274,7 +387,7 @@ class LinkRepository
     {
         $row = $this->entityManager
             ->getRDBRepository(Office365SyncLink::ENTITY_TYPE)
-            ->select(['id', 'pendingAction', 'localRevision', 'errorCount', 'remoteId', 'remoteChangeKey', 'lastError'])
+            ->select(['id', 'pendingAction', 'localRevision', 'errorCount', 'remoteId', 'remoteChangeKey', 'lastError', 'createKey'])
             ->where([Attribute::ID => $link->getId()])
             ->findOne();
 
@@ -282,7 +395,10 @@ class LinkRepository
             return;
         }
 
-        foreach (['pendingAction', 'localRevision', 'errorCount', 'remoteId', 'remoteChangeKey', 'lastError'] as $name) {
+        foreach (
+            ['pendingAction', 'localRevision', 'errorCount', 'remoteId', 'remoteChangeKey', 'lastError', 'createKey']
+            as $name
+        ) {
             $link->set($name, $row->get($name));
             $link->setFetched($name, $row->get($name));
         }
@@ -313,6 +429,7 @@ class LinkRepository
             ->set([
                 'remoteId' => null,
                 'remoteChangeKey' => null,
+                'createKey' => null,
                 'pendingAction' => Office365SyncLink::ACTION_PUSH,
                 'errorCount' => 0,
             ])

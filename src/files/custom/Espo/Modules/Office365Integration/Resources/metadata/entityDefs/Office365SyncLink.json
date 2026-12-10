@@ -62,6 +62,10 @@
             "type": "varchar",
             "maxLength": 40
         },
+        "createKey": {
+            "type": "varchar",
+            "maxLength": 32
+        },
         "lastSyncedAt": {
             "type": "datetime"
         },

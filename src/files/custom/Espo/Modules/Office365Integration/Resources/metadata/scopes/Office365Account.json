@@ -1,5 +1,6 @@
 {
     "entity": true,
+    "acl": false,
     "object": false,
     "layouts": false,
     "tab": false,

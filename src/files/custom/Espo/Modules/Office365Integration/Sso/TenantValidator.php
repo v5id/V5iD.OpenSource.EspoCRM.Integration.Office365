@@ -47,22 +47,45 @@ final class TenantValidator
     }
 
     /**
-     * Supports v2 ("https://login.microsoftonline.com/{tid}/v2.0", national clouds alike) and v1
-     * ("https://sts.windows.net/{tid}/") issuers.
+     * Issuer hosts and the path each uses after the tenant ID. The module signs users in through the global
+     * Microsoft Entra authority (Office365Config::AUTHORITY), so only its issuers are accepted:
+     * v2 "https://login.microsoftonline.com/{tid}/v2.0" and v1 "https://sts.windows.net/{tid}/".
+     */
+    private const ISSUERS = [
+        'login.microsoftonline.com' => ['v2.0'],
+        'sts.windows.net' => [],
+    ];
+
+    /**
+     * The tenant ID of an Entra ID issuer, or null if the issuer is not exactly one of the expected forms.
      */
     public static function tenantFromIssuer(string $iss): ?string
     {
         $parts = parse_url($iss);
 
-        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])) {
+        if (
+            !is_array($parts) ||
+            strtolower($parts['scheme'] ?? '') !== 'https' ||
+            isset($parts['port']) || isset($parts['user']) || isset($parts['pass']) ||
+            isset($parts['query']) || isset($parts['fragment'])
+        ) {
+            return null;
+        }
+
+        $host = strtolower($parts['host'] ?? '');
+
+        if (!array_key_exists($host, self::ISSUERS)) {
             return null;
         }
 
         $segments = array_values(array_filter(explode('/', $parts['path'] ?? ''), fn ($s) => $s !== ''));
+        $candidate = array_shift($segments);
 
-        $candidate = $segments[0] ?? null;
+        if (!is_string($candidate) || !self::isGuid($candidate) || $segments !== self::ISSUERS[$host]) {
+            return null;
+        }
 
-        return is_string($candidate) && self::isGuid($candidate) ? $candidate : null;
+        return $candidate;
     }
 
     /**

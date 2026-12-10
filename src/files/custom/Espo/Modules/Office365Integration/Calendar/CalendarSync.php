@@ -22,6 +22,7 @@ use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
+use Espo\Modules\Office365Integration\Sync\CreateReconciler;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\ORM\Entity;
@@ -65,6 +66,7 @@ class CalendarSync
         private Office365Config $config,
         private Config $espoConfig,
         private AddressBook $addressBook,
+        private CreateReconciler $createReconciler,
         private Log $log,
     ) {}
 
@@ -141,14 +143,26 @@ class CalendarSync
         }
 
         if (!$result) {
-            $payload['transactionId'] = $link->getId();
-            $payload['singleValueExtendedProperties'] = [[
-                'id' => self::EXTENDED_PROPERTY_ID,
-                'value' => $entity->getEntityType() . ':' . $entity->getId(),
-            ]];
+            [$createKey, $isRetry] = $this->linkRepository->prepareCreate($link);
 
-            // transactionId makes this create idempotent, so it may be retried after an ambiguous failure.
-            $result = $client->post('/me/events', $payload, [], true);
+            // An earlier attempt may have created the event although its response was lost.
+            $existing = $isRetry ? $this->createReconciler->findCreated($client, '/me/events', $createKey) : null;
+
+            if ($existing) {
+                $result = $client->patch('/me/events/' . rawurlencode((string) $existing['id']), $payload);
+            } else {
+                $payload['transactionId'] = $createKey;
+                $payload['singleValueExtendedProperties'] = [
+                    [
+                        'id' => self::EXTENDED_PROPERTY_ID,
+                        'value' => $entity->getEntityType() . ':' . $entity->getId(),
+                    ],
+                    CreateReconciler::marker($createKey),
+                ];
+
+                // The create key (transactionId and marker) makes this create safe to retry.
+                $result = $client->post('/me/events', $payload, [], true);
+            }
         }
 
         $link->set('descriptionHash', $descriptionHash);
@@ -162,12 +176,24 @@ class CalendarSync
 
     private function deleteRemote(GraphClient $client, Office365SyncLink $link): void
     {
-        if (!$link->getRemoteId() || !$link->isPushable()) {
+        if (!$link->isPushable()) {
+            return;
+        }
+
+        $remoteId = $link->getRemoteId();
+
+        if (!$remoteId && $link->get('createKey')) {
+            // Deleted in EspoCRM before a lost create was confirmed: remove what that create made.
+            $created = $this->createReconciler->findCreated($client, '/me/events', (string) $link->get('createKey'));
+            $remoteId = $created ? (string) $created['id'] : null;
+        }
+
+        if (!$remoteId) {
             return;
         }
 
         try {
-            $client->delete('/me/events/' . rawurlencode($link->getRemoteId()));
+            $client->delete('/me/events/' . rawurlencode($remoteId));
         } catch (GraphException $e) {
             if (!$e->isNotFound()) {
                 throw $e;
@@ -313,6 +339,20 @@ class CalendarSync
             return;
         }
 
+        $ownCreate = $this->createReconciler->matchUnlinked(
+            $client,
+            $account->getId(),
+            Office365SyncLink::RESOURCE_CALENDAR,
+            '/me/events/' . rawurlencode($remoteId)
+        );
+
+        if ($ownCreate) {
+            // Created by a push whose response was lost: not a new Outlook meeting. The queued push updates it.
+            $this->linkRepository->attachRemote($ownCreate, $remoteId);
+
+            return;
+        }
+
         if (!empty($event['isCancelled'])) {
             return;
         }
@@ -344,7 +384,7 @@ class CalendarSync
         $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
 
         if (!$entity) {
-            $this->linkRepository->remove($link);
+            $this->linkRepository->removeIfUnchanged($link);
 
             return;
         }
@@ -542,9 +582,12 @@ class CalendarSync
 
     private function handleRemoteDelete(Office365Account $account, Office365SyncLink $link): void
     {
-        $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
+        if (!$this->linkRepository->removeAfterRemoteDelete($link)) {
+            // A local change is queued (or arrived meanwhile): EspoCRM wins and the next push recreates the event.
+            return;
+        }
 
-        $this->linkRepository->remove($link);
+        $entity = $this->entityManager->getEntityById($link->getTargetType(), $link->getTargetId());
 
         if (!$entity) {
             return;

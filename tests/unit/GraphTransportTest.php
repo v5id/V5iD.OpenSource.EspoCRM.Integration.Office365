@@ -113,4 +113,52 @@ class GraphTransportTest extends TestCase
 
         $this->assertCount(0, $this->history);
     }
+
+    public function testDraftWithoutIdIsFoundByMessageIdAndDeleted(): void
+    {
+        $email = $this->email()->bcc('x@y.com');
+        $email->getHeaders()->addIdHeader('Message-ID', 'abc123@contoso.com');
+
+        try {
+            $this->transport([
+                new Response(201, [], ''),
+                new Response(200, [], '{"value":[{"id":"orphan"}]}'),
+                new Response(204),
+            ])->send($email);
+
+            $this->fail();
+        } catch (TransportException $e) {
+            $this->assertStringContainsString('did not return a draft ID', $e->getMessage());
+        }
+
+        $this->assertCount(3, $this->history);
+
+        $lookup = $this->history[1]['request'];
+        parse_str($lookup->getUri()->getQuery(), $query);
+
+        $this->assertSame('/v1.0/me/mailFolders/drafts/messages', $lookup->getUri()->getPath());
+        $this->assertSame("internetMessageId eq '<abc123@contoso.com>'", $query['$filter']);
+        $this->assertSame('DELETE', $this->history[2]['request']->getMethod());
+        $this->assertSame('/v1.0/me/messages/orphan', $this->history[2]['request']->getUri()->getPath());
+    }
+
+    public function testLostDraftCreateResponseStillCleansUp(): void
+    {
+        $email = $this->email()->bcc('x@y.com');
+        $email->getHeaders()->addIdHeader('Message-ID', 'lost@contoso.com');
+
+        try {
+            $this->transport([
+                new Response(502, [], 'Bad gateway'),
+                new Response(200, [], '{"value":[{"id":"made-anyway"}]}'),
+                new Response(204),
+            ])->send($email);
+
+            $this->fail();
+        } catch (TransportException) {
+        }
+
+        $this->assertSame('POST', $this->history[0]['request']->getMethod());
+        $this->assertSame('/v1.0/me/messages/made-anyway', $this->history[2]['request']->getUri()->getPath());
+    }
 }

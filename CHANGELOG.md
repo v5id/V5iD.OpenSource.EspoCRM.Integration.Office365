@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.5 – 2026-12-10
+
+Fixes from the second code review of PR #1.
+
+Security
+- Matching a mailbox message to an existing EspoCRM email (when the Message-ID is the same) now compares the sender
+  address exactly, not as a substring (`ann@` no longer matches `joann@`), and compares the subject as EspoCRM stores
+  it (up to 255 characters, not the first 250).
+- SSO tenant check: the token issuer must be exactly `https://login.microsoftonline.com/{tenant}/v2.0` or
+  `https://sts.windows.net/{tenant}/`; any other host or shape is rejected.
+- Connecting a Microsoft account that is already connected to another EspoCRM user no longer leaves its tokens stored
+  in a newly created token record. Any failure after the tokens are received now discards exactly the tokens it
+  stored, and no longer clears the user's previous connection.
+- The Microsoft 365 Connections list (`Office365Account`) is explicitly administrator-only (`checkAccess`, as EspoCRM's
+  own AuthToken controller does, and `acl: false`). Regular users were already denied by EspoCRM's ACL defaults.
+
+Sync correctness
+- An Outlook deletion that arrives while an EspoCRM edit is queued no longer drops the mapping or deletes the CRM
+  record: the EspoCRM change wins and the item is recreated (calendar and contacts).
+- Creates are safe to retry. Each create carries a key, saved before the request, in an extended property (and as the
+  event transactionId). After a lost response the retry finds and updates the item instead of creating a duplicate;
+  if the item shows up in a delta first, it is linked instead of being imported as a new Outlook item; and if the
+  CRM record is deleted meanwhile, the orphan is removed.
+- Sending with Bcc: the draft is deleted after any failure, including an empty or malformed Graph response and a lost
+  response to the draft request (found by its Message-ID).
+
 ## 0.1.4 – 2026-12-09
 
 Fixes from the code review of PR #1, plus one found while testing them.

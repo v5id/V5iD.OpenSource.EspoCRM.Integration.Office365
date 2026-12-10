@@ -46,6 +46,11 @@ class MailImporter
     public const EXISTING_MISMATCH = 'mismatch';
 
     /**
+     * EspoCRM's importer stores at most this many characters of the subject.
+     */
+    private const SUBJECT_MAX_LENGTH = 255;
+
+    /**
      * Decide what to do with a message whose Message-ID may already exist in EspoCRM.
      *
      * Message-ID is chosen by the sender, so it is not proof that the user may see an existing record. An existing
@@ -101,8 +106,8 @@ class MailImporter
     }
 
     /**
-     * Whether the mailbox copy is the same message as the EspoCRM record: same sender address, same subject and a
-     * sent time within ten minutes.
+     * Whether the mailbox copy is the same message as the EspoCRM record: the same sender address (exactly), the same
+     * subject as EspoCRM would store it, and a sent time within ten minutes.
      *
      * @param array{subject?: ?string, from?: ?string, sentDateTime?: ?string} $remote
      */
@@ -110,15 +115,11 @@ class MailImporter
     {
         $from = strtolower(trim((string) ($remote['from'] ?? '')));
 
-        if ($from === '' || !str_contains(strtolower($fromString), $from)) {
+        if ($from === '' || !in_array($from, self::addressesIn($fromString), true)) {
             return false;
         }
 
-        $normalize = fn (string $v) => mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $v)));
-        $subject = $normalize((string) ($remote['subject'] ?? ''));
-
-        // EspoCRM stores at most 255 characters of the subject.
-        if (mb_substr($subject, 0, 250) !== mb_substr($normalize($name), 0, 250)) {
+        if (self::normalizeSubject((string) ($remote['subject'] ?? '')) !== self::normalizeSubject($name)) {
             return false;
         }
 
@@ -126,5 +127,46 @@ class MailImporter
         $stored = $dateSent ? strtotime($dateSent . ' UTC') : false;
 
         return $sent !== false && $stored !== false && abs($sent - $stored) <= 600;
+    }
+
+    /**
+     * The addresses in an EspoCRM from string ("Name <address>", "address", or a list of either), lowercase.
+     *
+     * @return string[]
+     */
+    public static function addressesIn(string $fromString): array
+    {
+        if (preg_match_all('/<([^<>\s]+@[^<>\s]+)>/', $fromString, $m)) {
+            return array_map('strtolower', $m[1]);
+        }
+
+        $addresses = [];
+
+        foreach (preg_split('/[,;\s]+/', $fromString) ?: [] as $token) {
+            $token = trim($token, " \t\"'");
+
+            if (str_contains($token, '@')) {
+                $addresses[] = strtolower($token);
+            }
+        }
+
+        return $addresses;
+    }
+
+    /**
+     * The subject as EspoCRM's importer stores it (trimmed, a placeholder when empty, cut to 255 characters), with
+     * runs of whitespace folded so header folding does not matter.
+     */
+    public static function normalizeSubject(string $subject): string
+    {
+        $subject = trim($subject);
+
+        if ($subject === '') {
+            $subject = '(No Subject)';
+        }
+
+        $subject = mb_substr($subject, 0, self::SUBJECT_MAX_LENGTH);
+
+        return trim((string) preg_replace('/\s+/u', ' ', $subject));
     }
 }
