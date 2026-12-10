@@ -80,6 +80,9 @@ class ConnectService
 
         $this->entityManager->saveEntity($account);
 
+        // A new sign-in supersedes any still in flight (see complete()).
+        $this->bumpGeneration($account->getId());
+
         $params = [
             'client_id' => $provider->getClientId(),
             'response_type' => 'code',
@@ -127,14 +130,9 @@ class ConnectService
 
         $verifier = $this->crypt->decrypt((string) $account->get('authVerifier'));
 
-        // State is single-use.
-        $account->set([
-            'authStateHash' => null,
-            'authVerifier' => null,
-            'authStartedAt' => null,
-        ]);
-
-        $this->entityManager->saveEntity($account);
+        // State is single-use: consume it atomically, so two callbacks with the same state cannot both continue.
+        // The generation this attempt runs under is checked again before anything is stored.
+        $generation = $this->consumeState($account, $state);
 
         $tokens = $this->exchangeCode($provider, $code, $verifier);
 
@@ -145,7 +143,15 @@ class ConnectService
 
         // Store the tokens and switch the connection together: if any step fails, nothing of this attempt is kept
         // (no orphan token record, no half-switched account) and the previous connection stays as it was.
-        $switch = function () use ($account, $provider, $user, $tokens, $msUserId, $me): void {
+        $switch = function () use ($account, $provider, $user, $tokens, $msUserId, $me, $generation): void {
+            // Fence: a disconnect or a newer sign-in since this attempt began bumps the generation. Checked under a
+            // row lock, so neither can slip in between this check and the commit.
+            if ($this->lockGeneration($account->getId()) !== $generation) {
+                throw new Conflict(
+                    "The connection was changed while signing in (disconnected or restarted). Try again."
+                );
+            }
+
             $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
             $this->setTokens($oAuthAccount, $tokens);
             $this->entityManager->saveEntity($oAuthAccount);
@@ -205,29 +211,106 @@ class ConnectService
             return;
         }
 
-        if ($account->getOAuthAccountId()) {
-            /** @var ?OAuthAccount $oAuthAccount */
-            $oAuthAccount = $this->entityManager
-                ->getEntityById(OAuthAccount::ENTITY_TYPE, $account->getOAuthAccountId());
+        $accountId = $account->getId();
 
-            if ($oAuthAccount) {
-                $this->clearTokens($oAuthAccount);
+        // Under the account row lock, the same as the end of complete(): bump the generation first (so a sign-in
+        // still in flight can no longer commit), then clear the tokens of the account as it is now.
+        $this->entityManager->getTransactionManager()->run(function () use ($accountId): void {
+            $this->lockGeneration($accountId);
+            $this->bumpGeneration($accountId);
+
+            /** @var ?Office365Account $current */
+            $current = $this->entityManager->getEntityById(Office365Account::ENTITY_TYPE, $accountId);
+
+            if (!$current) {
+                return;
             }
+
+            if ($current->getOAuthAccountId()) {
+                /** @var ?OAuthAccount $oAuthAccount */
+                $oAuthAccount = $this->entityManager
+                    ->getEntityById(OAuthAccount::ENTITY_TYPE, $current->getOAuthAccountId());
+
+                if ($oAuthAccount) {
+                    $this->clearTokens($oAuthAccount);
+                }
+            }
+
+            $current->set([
+                'status' => Office365Account::STATUS_DISCONNECTED,
+                'lastError' => null,
+                'authStateHash' => null,
+                'authVerifier' => null,
+                'authStartedAt' => null,
+            ]);
+
+            $this->entityManager->saveEntity($current);
+        });
+
+        $this->accountService->clearCache();
+
+        /** @var ?Office365Account $current */
+        $current = $this->entityManager->getEntityById(Office365Account::ENTITY_TYPE, $accountId);
+
+        if ($current) {
+            $this->emailAccountManager->deactivate($current);
+        }
+    }
+
+    /**
+     * Consume the sign-in state atomically and advance the generation.
+     *
+     * @return int The generation this sign-in attempt runs under.
+     * @throws BadRequest If the state was already used or cancelled.
+     */
+    private function consumeState(Office365Account $account, string $state): int
+    {
+        $pdo = $this->entityManager->getPDO();
+
+        $consume = $pdo->prepare(
+            'UPDATE office365_account SET auth_state_hash = NULL, auth_verifier = NULL, auth_started_at = NULL, ' .
+            'auth_generation = auth_generation + 1 WHERE id = ? AND auth_state_hash = ?'
+        );
+
+        $consume->execute([$account->getId(), Pkce::hashState($state)]);
+
+        if ($consume->rowCount() !== 1) {
+            throw new BadRequest("No authorization in progress.");
         }
 
-        $this->emailAccountManager->deactivate($account);
+        $select = $pdo->prepare('SELECT auth_generation FROM office365_account WHERE id = ?');
+        $select->execute([$account->getId()]);
 
-        $account->set([
-            'status' => Office365Account::STATUS_DISCONNECTED,
-            'lastError' => null,
-            // Cancel a sign-in still in progress, so its callback cannot reconnect the account afterwards.
-            'authStateHash' => null,
-            'authVerifier' => null,
-            'authStartedAt' => null,
-        ]);
+        foreach (['authStateHash', 'authVerifier', 'authStartedAt'] as $name) {
+            $account->set($name, null);
+            $account->setFetched($name, null);
+        }
 
-        $this->entityManager->saveEntity($account);
-        $this->accountService->clearCache();
+        $generation = (int) $select->fetchColumn();
+        $account->set('authGeneration', $generation);
+        $account->setFetched('authGeneration', $generation);
+
+        return $generation;
+    }
+
+    private function bumpGeneration(string $accountId): void
+    {
+        $this->entityManager->getPDO()
+            ->prepare('UPDATE office365_account SET auth_generation = auth_generation + 1 WHERE id = ?')
+            ->execute([$accountId]);
+    }
+
+    /**
+     * Lock the account row (inside a transaction) and read its generation.
+     */
+    private function lockGeneration(string $accountId): int
+    {
+        $select = $this->entityManager->getPDO()
+            ->prepare('SELECT auth_generation FROM office365_account WHERE id = ? FOR UPDATE');
+
+        $select->execute([$accountId]);
+
+        return (int) $select->fetchColumn();
     }
 
     /**

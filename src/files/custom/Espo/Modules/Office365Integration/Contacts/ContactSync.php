@@ -132,7 +132,7 @@ class ContactSync
             $lease?->renew();
 
             try {
-                $this->pushLink($client, $link, $folderId);
+                $this->pushLink($account, $client, $link, $folderId);
                 $count++;
             } catch (GraphException $e) {
                 if ($e->isFatalForRun()) {
@@ -147,7 +147,12 @@ class ContactSync
         return $count;
     }
 
-    private function pushLink(GraphClient $client, Office365SyncLink $link, string $folderId): void
+    private function pushLink(
+        Office365Account $account,
+        GraphClient $client,
+        Office365SyncLink $link,
+        string $folderId,
+    ): void
     {
         $entity = $link->getPendingAction() === Office365SyncLink::ACTION_DELETE ? null :
             $this->entityManager->getEntityById('Contact', $link->getTargetId());
@@ -181,7 +186,20 @@ class ContactSync
             return;
         }
 
-        $payload = ContactMapper::toGraph($this->getContactData($entity));
+        $userId = $account->getUserId();
+
+        if (!$this->recordAccess->canRead($userId, $entity)) {
+            // The user may no longer see this contact (access revoked, reassigned): send nothing more to their
+            // mailbox. The mapping is retired; their Outlook copy keeps what it already had.
+            $this->linkRepository->removeIfUnchanged($link);
+
+            return;
+        }
+
+        $payload = ContactMapper::withoutForbidden(
+            ContactMapper::toGraph($this->getContactData($entity)),
+            $this->recordAccess->forbiddenToRead($userId, 'Contact')
+        );
 
         $result = null;
         $remoteId = $link->getRemoteId();
@@ -377,15 +395,27 @@ class ContactSync
             $entity = $this->entityManager->getNewEntity('Contact');
             $entity->set('assignedUserId', $account->getUserId());
 
-            if ($mapped['companyName']) {
-                $company = $this->entityManager
-                    ->getRDBRepository('Account')
-                    ->select(['id'])
-                    ->where(['name' => $mapped['companyName']])
-                    ->findOne();
+            $canSetAccount = !in_array(
+                'accountId',
+                $this->recordAccess->forbiddenToEdit($account->getUserId(), 'Contact'),
+                true
+            );
 
-                if ($company) {
-                    $entity->set('accountId', $company->getId());
+            if ($mapped['companyName'] && $canSetAccount) {
+                // Only an account the user may see: an Outlook company name must not attach the contact to
+                // another team's account.
+                $companies = $this->entityManager
+                    ->getRDBRepository('Account')
+                    ->where(['name' => $mapped['companyName']])
+                    ->limit(0, 20)
+                    ->find();
+
+                foreach ($companies as $company) {
+                    if ($this->recordAccess->canRead($account->getUserId(), $company)) {
+                        $entity->set('accountId', $company->getId());
+
+                        break;
+                    }
                 }
             }
 
@@ -414,13 +444,24 @@ class ContactSync
      */
     private function save(Office365Account $account, Entity $entity, array $mapped, bool $isNew): void
     {
+        // Fields the user may not edit (field-level permissions) are never written from their mailbox.
+        $forbidden = array_flip($this->recordAccess->forbiddenToEdit($account->getUserId(), 'Contact'));
+
         foreach ($mapped['attributes'] as $name => $value) {
             // Never blank out CRM data with an empty Outlook field.
-            if (!$entity->hasAttribute($name) || ($value === null && !$isNew)) {
+            if (!$entity->hasAttribute($name) || isset($forbidden[$name]) || ($value === null && !$isNew)) {
                 continue;
             }
 
             $entity->set($name, $value);
+        }
+
+        if (isset($forbidden['emailAddress']) || isset($forbidden['emailAddressData'])) {
+            $mapped['emails'] = [];
+        }
+
+        if (isset($forbidden['phoneNumber']) || isset($forbidden['phoneNumberData'])) {
+            $mapped['phones'] = [];
         }
 
         $existingEmails = $isNew || !$entity instanceof Person ? [] : $this->addressBook->getEmailData($entity);

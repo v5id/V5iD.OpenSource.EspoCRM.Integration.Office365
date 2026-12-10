@@ -139,10 +139,16 @@ class MailImporter
     }
 
     /**
-     * Content fingerprint of a raw message, built the way EspoCRM's parser stores it: the HTML parts (joined) or
-     * else the text parts, as visible text, and the SHA-256 of every attachment part (inline ones included).
+     * Content fingerprint of a raw message, built the way EspoCRM's parser stores it:
+     * - html: the HTML parts joined with <br>, complete with all markup and attributes (link targets, image sources);
+     *   only `cid:` references, which EspoCRM rewrites to attachment URLs, are replaced by the referenced part's
+     *   SHA-256 on both sides;
+     * - plain: the text parts joined;
+     * - to, cc: the recipient addresses;
+     * - attachments: the SHA-256 of every attachment part (inline ones included).
+     * Only runs of whitespace are folded. Anything else that differs makes the fingerprints differ.
      *
-     * @return array{body: string, attachments: string[]}
+     * @return array{html: string, plain: string, to: string[], cc: string[], attachments: string[]}
      */
     public static function fingerprintMime(string $mime): array
     {
@@ -159,31 +165,45 @@ class MailImporter
             $text[] = (string) $message->getTextPart($i)?->getContent();
         }
 
-        $body = implode('<br>', $html);
-
-        if ($body === '') {
-            $body = implode("\n", $text);
-        }
-
         $attachments = [];
+        $byContentId = [];
 
         foreach ($message->getAllAttachmentParts() as $part) {
-            if ($part instanceof MimePart) {
-                $attachments[] = hash('sha256', (string) $part->getBinaryContentStream()?->getContents());
+            if (!$part instanceof MimePart) {
+                continue;
+            }
+
+            $hash = hash('sha256', (string) $part->getBinaryContentStream()?->getContents());
+            $attachments[] = $hash;
+
+            $contentId = trim((string) $part->getHeaderValue('Content-ID'), '<> ');
+
+            if ($contentId !== '') {
+                $byContentId['cid:' . $contentId] = 'attachment:' . $hash;
             }
         }
 
         sort($attachments);
 
-        return ['body' => self::visibleText($body), 'attachments' => $attachments];
+        $plain = implode("\n", $text);
+        $body = implode('<br>', $html);
+
+        return [
+            'html' => self::fold(strtr($body, $byContentId)),
+            'plain' => self::fold($plain),
+            'to' => self::headerAddresses($message, 'To'),
+            'cc' => self::headerAddresses($message, 'Cc'),
+            'attachments' => $attachments,
+        ];
     }
 
     /**
-     * @return array{body: string, attachments: string[]}
+     * @return array{html: string, plain: string, to: string[], cc: string[], attachments: string[]}
      */
     private function fingerprintStored(Email $email): array
     {
         $attachments = [];
+        $byUrl = [];
 
         $list = $this->entityManager
             ->getRDBRepositoryByClass(Attachment::class)
@@ -196,23 +216,71 @@ class MailImporter
             ->find();
 
         foreach ($list as $attachment) {
-            $attachments[] = hash('sha256', $this->fileStorageManager->getContents($attachment));
+            $hash = hash('sha256', $this->fileStorageManager->getContents($attachment));
+            $attachments[] = $hash;
+
+            // How EspoCRM's parser rewrote the part's cid: reference in the body.
+            $byUrl['?entryPoint=attachment&amp;id=' . $attachment->getId()] = 'attachment:' . $hash;
+            $byUrl['?entryPoint=attachment&id=' . $attachment->getId()] = 'attachment:' . $hash;
         }
 
         sort($attachments);
 
-        return ['body' => self::visibleText((string) $email->get('body')), 'attachments' => $attachments];
+        $isHtml = (bool) $email->get('isHtml');
+        $body = (string) $email->get('body');
+
+        return [
+            'html' => $isHtml ? self::fold(strtr($body, $byUrl)) : '',
+            'plain' => self::fold((string) ($email->get('bodyPlain') ?? ($isHtml ? '' : $body))),
+            'to' => $this->storedAddresses($email, 'toEmailAddresses'),
+            'cc' => $this->storedAddresses($email, 'ccEmailAddresses'),
+            'attachments' => $attachments,
+        ];
     }
 
     /**
-     * Text as a reader sees it: tags removed (so EspoCRM's rewritten inline-image links do not matter), entities
-     * decoded, whitespace folded.
+     * @return string[]
      */
-    public static function visibleText(string $body): string
+    private static function headerAddresses(MimeMessage $message, string $name): array
     {
-        $text = html_entity_decode(strip_tags($body), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $header = $message->getHeader($name);
+        $list = [];
 
-        return trim((string) preg_replace('/\s+/u', ' ', $text));
+        if ($header instanceof \ZBateson\MailMimeParser\Header\AddressHeader) {
+            foreach ($header->getAddresses() as $address) {
+                $list[] = strtolower(trim($address->getEmail()));
+            }
+        }
+
+        $list = array_values(array_unique(array_filter($list)));
+        sort($list);
+
+        return $list;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function storedAddresses(Email $email, string $link): array
+    {
+        $list = [];
+
+        foreach ($this->entityManager->getRDBRepository(Email::ENTITY_TYPE)->getRelation($email, $link)->find() as $item) {
+            $list[] = strtolower(trim((string) ($item->get('lower') ?: $item->get('name'))));
+        }
+
+        $list = array_values(array_unique(array_filter($list)));
+        sort($list);
+
+        return $list;
+    }
+
+    /**
+     * Fold runs of whitespace (line endings, header folding, indentation); nothing else is changed.
+     */
+    private static function fold(string $value): string
+    {
+        return trim((string) preg_replace('/\s+/u', ' ', $value));
     }
 
     private function findByMessageId(string $internetMessageId): ?Email

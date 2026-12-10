@@ -47,7 +47,7 @@ class MailFingerprintTest extends TestCase
         $b = MailImporter::fingerprintMime(self::message('Z9', '<p>Revenue is <b>4.2M</b>.</p>', 'pdf-bytes'));
 
         $this->assertSame($a, $b);
-        $this->assertSame('Revenue is 4.2M.', $a['body']);
+        $this->assertSame('<p>Revenue is <b>4.2M</b>.</p>', $a['html']);
         $this->assertCount(1, $a['attachments']);
     }
 
@@ -65,11 +65,32 @@ class MailFingerprintTest extends TestCase
         );
     }
 
-    public function testVisibleTextIgnoresMarkupRewrittenByEspo(): void
+    public function testLinkTargetsAreCompared(): void
     {
-        $this->assertSame(
-            MailImporter::visibleText('<p>Logo&nbsp;below.</p><img src="cid:logo@x">'),
-            MailImporter::visibleText('<p>Logo&nbsp;below.</p><img src="?entryPoint=attachment&amp;id=abc">')
+        $secret = MailImporter::fingerprintMime(
+            self::message('A1', '<a href="https://example.com/reset?token=SECRET">your account</a>', 'x')
         );
+        $guess = MailImporter::fingerprintMime(
+            self::message('A1', '<a href="https://example.com/">your account</a>', 'x')
+        );
+
+        $this->assertNotSame($secret['html'], $guess['html']);
+    }
+
+    public function testImageSourcesAreCompared(): void
+    {
+        $a = MailImporter::fingerprintMime(self::message('A1', '<img src="https://track.example/p?id=1">', 'x'));
+        $b = MailImporter::fingerprintMime(self::message('A1', '<img src="https://track.example/p?id=2">', 'x'));
+
+        $this->assertNotSame($a, $b);
+    }
+
+    public function testRecipientsAreCompared(): void
+    {
+        $base = self::message('A1', '<p>Hi</p>', 'x');
+        $withTo = "To: Bob <Bob@Fabrikam.test>, carol@fabrikam.test\r\n" . $base;
+
+        $this->assertSame(['bob@fabrikam.test', 'carol@fabrikam.test'], MailImporter::fingerprintMime($withTo)['to']);
+        $this->assertNotSame(MailImporter::fingerprintMime($base), MailImporter::fingerprintMime($withTo));
     }
 }

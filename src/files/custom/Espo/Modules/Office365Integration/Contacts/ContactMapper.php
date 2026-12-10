@@ -108,6 +108,64 @@ final class ContactMapper
     }
 
     /**
+     * Graph properties carrying each EspoCRM attribute.
+     */
+    private const GRAPH_PROPERTIES = [
+        'firstName' => ['givenName', 'displayName'],
+        'middleName' => ['middleName', 'displayName'],
+        'lastName' => ['surname', 'displayName'],
+        'title' => ['jobTitle'],
+        'accountId' => ['companyName'],
+        'accountName' => ['companyName'],
+        'emailAddress' => ['emailAddresses'],
+        'emailAddressData' => ['emailAddresses'],
+        'phoneNumber' => ['businessPhones', 'homePhones', 'mobilePhone'],
+        'phoneNumberData' => ['businessPhones', 'homePhones', 'mobilePhone'],
+        'addressStreet' => ['businessAddress'],
+        'addressCity' => ['businessAddress'],
+        'addressState' => ['businessAddress'],
+        'addressCountry' => ['businessAddress'],
+        'addressPostalCode' => ['businessAddress'],
+    ];
+
+    /**
+     * Leave out of a Graph payload everything derived from attributes the user may not read. Left-out properties are
+     * not sent at all, so Outlook keeps whatever it had.
+     *
+     * @param array<string, mixed> $payload
+     * @param string[] $forbiddenAttributes
+     * @return array<string, mixed>
+     */
+    public static function withoutForbidden(array $payload, array $forbiddenAttributes): array
+    {
+        $nameHidden = false;
+
+        foreach ($forbiddenAttributes as $attribute) {
+            foreach (self::GRAPH_PROPERTIES[$attribute] ?? [] as $property) {
+                unset($payload[$property]);
+
+                if ($property === 'displayName') {
+                    $nameHidden = true;
+                }
+            }
+        }
+
+        // Email entries repeat the display name.
+        if ($nameHidden && isset($payload['emailAddresses'])) {
+            $payload['emailAddresses'] = array_map(
+                static function (array $email): array {
+                    unset($email['name']);
+
+                    return $email;
+                },
+                $payload['emailAddresses']
+            );
+        }
+
+        return $payload;
+    }
+
+    /**
      * @param array<string, mixed> $data Keys: firstName, middleName, lastName, title, accountName, addressStreet,
      *   addressCity, addressState, addressCountry, addressPostalCode, emailAddressData (list of
      *   {emailAddress, primary, invalid}), phoneNumberData (list of {phoneNumber, type, primary, invalid}).

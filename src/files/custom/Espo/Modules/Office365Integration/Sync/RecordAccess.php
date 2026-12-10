@@ -10,6 +10,7 @@
 
 namespace Espo\Modules\Office365Integration\Sync;
 
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Entities\User;
@@ -43,6 +44,38 @@ class RecordAccess
         $user = $this->user($userId);
 
         return $user !== null && $this->aclManager->checkEntityEdit($user, $this->prepare($entity));
+    }
+
+    public function canDelete(string $userId, Entity $entity): bool
+    {
+        $user = $this->user($userId);
+
+        return $user !== null && $this->aclManager->checkEntityDelete($user, $this->prepare($entity));
+    }
+
+    /**
+     * Attributes of the entity type the user may not read (field-level permissions): left out of what is sent to
+     * their Microsoft 365 mailbox.
+     *
+     * @return string[]
+     */
+    public function forbiddenToRead(string $userId, string $entityType): array
+    {
+        $user = $this->user($userId);
+
+        return $user ? $this->aclManager->getScopeForbiddenAttributeList($user, $entityType, Table::ACTION_READ) : [];
+    }
+
+    /**
+     * Attributes of the entity type the user may not edit: never written from their mailbox.
+     *
+     * @return string[]
+     */
+    public function forbiddenToEdit(string $userId, string $entityType): array
+    {
+        $user = $this->user($userId);
+
+        return $user ? $this->aclManager->getScopeForbiddenAttributeList($user, $entityType, Table::ACTION_EDIT) : [];
     }
 
     /**

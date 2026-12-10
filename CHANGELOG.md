@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.15 – 2026-12-10
+
+Fixes from the post-0.1.14 review of PR #1.
+
+Security
+- Mail: the content check before sharing an existing email now compares the full HTML with all markup and attributes
+  (link targets, image sources), the plain-text part, the To and Cc recipients and every attachment. Only inline-image
+  `cid:` references, which EspoCRM rewrites, are compared by the referenced image's SHA-256. Comparing visible text
+  alone let a forged copy with a predictable link label match an email whose link held a secret.
+- Export: before sending a contact or meeting to a user's mailbox, their current read permission is checked. If they
+  may no longer read it, nothing is sent and the mapping is retired. Fields they may not read (field-level
+  permissions) are left out of what is sent. Fields they may not edit are not written from their mailbox. A new
+  contact's company is matched only to an account the user may read.
+- Calendar: changes to a recurring series check read and edit permission for each occurrence, as single events do.
+- Calendar: an Outlook deletion deletes the CRM meeting only if the user may delete it; otherwise only the mapping
+  and their attendance are removed.
+- Connecting: a sign-in that is still in flight can no longer undo a disconnect or override a newer sign-in. The
+  sign-in state is consumed atomically, each attempt runs under an authorization generation (new `authGeneration`
+  field), and the final transaction locks the account row and stores nothing if the generation changed. Disconnect
+  takes the same lock and clears the tokens of the account as it is at that moment.
+
 ## 0.1.14 – 2026-12-10
 
 Fixes from the eleventh code review of PR #1.

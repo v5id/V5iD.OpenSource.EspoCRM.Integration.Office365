@@ -117,8 +117,31 @@ class CalendarSync
             return;
         }
 
+        $userId = $account->getUserId();
+        $forbidden = $this->recordAccess->forbiddenToRead($userId, $entity->getEntityType());
+
+        if (
+            !$this->recordAccess->canRead($userId, $entity) ||
+            array_intersect($forbidden, ['dateStart', 'dateEnd', 'dateStartDate', 'dateEndDate', 'isAllDay'])
+        ) {
+            // The user may no longer see this record (or its dates): send nothing more to their mailbox. The
+            // mapping is retired; their Outlook copy keeps what it already had.
+            $this->linkRepository->removeIfUnchanged($link);
+
+            return;
+        }
+
         $attributes = $this->getAttributes($entity);
         $payload = EventMapper::toGraphEvent($attributes, $this->getUserTimeZone($account));
+
+        // Fields the user may not read are not sent at all, so Outlook keeps whatever it had.
+        if (in_array('name', $forbidden, true)) {
+            unset($payload['subject']);
+        }
+
+        if (in_array('description', $forbidden, true)) {
+            unset($payload['body']);
+        }
         $descriptionHash = self::hashDescription($attributes['description'] ?? null);
 
         $result = null;
@@ -424,7 +447,7 @@ class CalendarSync
         // Outlook data is written into the CRM record only if the user may edit it; their own response below only
         // needs read access (they are an attendee).
         if ($this->recordAccess->canEdit($userId, $entity)) {
-            $this->apply($entity, $attributes);
+            $this->apply($entity, $attributes, $userId);
             $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
         }
 
@@ -493,13 +516,13 @@ class CalendarSync
             }
 
             if ($isOrganizer && $this->recordAccess->canEdit($userId, $entity)) {
-                $this->apply($entity, $attributes);
+                $this->apply($entity, $attributes, $userId);
                 $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
             }
         } else {
             $entity = $this->entityManager->getNewEntity('Meeting');
 
-            $this->apply($entity, $attributes);
+            $this->apply($entity, $attributes, $userId);
 
             $entity->set([
                 'assignedUserId' => $userId,
@@ -601,6 +624,8 @@ class CalendarSync
             array_flip(['name', 'description', 'joinUrl'])
         );
 
+        $userId = $account->getUserId();
+
         foreach ($links as $link) {
             // One series can fan out to many occurrences, each a CRM save: keep the lease for all of them.
             $lease?->renew();
@@ -616,7 +641,18 @@ class CalendarSync
                 continue;
             }
 
-            $this->apply($entity, $attributes);
+            // The same permission checks as for a single event (handleRemoteUpdate).
+            if (!$this->recordAccess->canRead($userId, $entity)) {
+                $this->linkRepository->removeIfUnchanged($link);
+
+                continue;
+            }
+
+            if (!$this->recordAccess->canEdit($userId, $entity)) {
+                continue;
+            }
+
+            $this->apply($entity, $attributes, $userId);
 
             if (!$entity->isAttributeChanged('name') && !$entity->isAttributeChanged('description') &&
                 !$entity->isAttributeChanged('joinUrl')) {
@@ -666,8 +702,12 @@ class CalendarSync
             return;
         }
 
+        // Mirror the deletion only for a record that came from Outlook, that nobody else syncs, and that the user may
+        // delete in EspoCRM. A link can exist to a meeting they may only read (matched by iCalUId), or permissions may
+        // have changed since.
         $canDelete = $link->getOrigin() === Office365SyncLink::ORIGIN_OFFICE365 &&
-            $this->linkRepository->countForTarget($entity->getEntityType(), $entity->getId()) === 0;
+            $this->linkRepository->countForTarget($entity->getEntityType(), $entity->getId()) === 0 &&
+            $this->recordAccess->canDelete($account->getUserId(), $entity);
 
         if ($canDelete) {
             // Created from Outlook and nobody else syncs it: mirror the deletion.
@@ -748,10 +788,13 @@ class CalendarSync
     /**
      * @param array<string, mixed> $attributes
      */
-    private function apply(Entity $entity, array $attributes): void
+    private function apply(Entity $entity, array $attributes, string $userId): void
     {
+        // Fields the user may not edit (field-level permissions) are never written from their mailbox.
+        $forbidden = array_flip($this->recordAccess->forbiddenToEdit($userId, $entity->getEntityType()));
+
         foreach ($attributes as $name => $value) {
-            if ($entity->hasAttribute($name)) {
+            if ($entity->hasAttribute($name) && !isset($forbidden[$name])) {
                 $entity->set($name, $value);
             }
         }
