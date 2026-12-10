@@ -230,7 +230,12 @@ class LinkRepository
                 'lastError' => mb_substr($error, 0, 1000),
                 'errorCount' => Expression::add(Expression::column('errorCount'), 1),
             ])
-            ->where([Attribute::ID => $link->getId()])
+            ->where([
+                Attribute::ID => $link->getId(),
+                // A failure of a push started before a newer local change says nothing about that change: ignore
+                // it, so it neither shows as its error nor uses up its retries.
+                'localRevision' => $expectedRevision,
+            ])
             ->build();
 
         $this->entityManager->getQueryExecutor()->execute($query);

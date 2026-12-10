@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12 – 2026-12-10
+
+Fix from the ninth code review of PR #1.
+
+- A failed push is counted only if no newer EspoCRM change was queued while it ran. A failure of an older push no
+  longer shows as the newer change's error or uses up its 5 attempts.
+
 ## 0.1.11 – 2026-12-10
 
 Fixes from the eighth code review of PR #1.
