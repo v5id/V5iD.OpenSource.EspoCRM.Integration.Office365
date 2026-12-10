@@ -83,6 +83,18 @@ class TenantValidatorTest extends TestCase
             'https://login.microsoftonline.com/' . self::TENANT . '/v2.0/extra',
             'https://login.microsoftonline.com/' . self::TENANT . '/v2.0?x=1',
             'https://sts.windows.net/' . self::TENANT . '/v2.0',
+            'https://login.microsoftonline.com/' . self::TENANT . '/v2.0/',
+            'https://login.microsoftonline.com//' . self::TENANT . '/v2.0',
+            'https://login.microsoftonline.com/' . self::TENANT . '//v2.0',
+            'https://sts.windows.net/' . self::TENANT,
+            'https://sts.windows.net/' . self::TENANT . '//',
+            'https://sts.windows.net//' . self::TENANT . '/',
+            'https://login.microsoftonline.com/' . self::TENANT . '/v2.0?',
+            'https://login.microsoftonline.com/' . self::TENANT . '/v2.0#',
+            'HTTPS://login.microsoftonline.com/' . self::TENANT . '/v2.0',
+            'https://LOGIN.microsoftonline.com/' . self::TENANT . '/v2.0',
+            ' https://login.microsoftonline.com/' . self::TENANT . '/v2.0',
+            'https://login.microsoftonline.com/' . self::TENANT . '/v2.0' . "\n",
         ] as $iss) {
             $this->assertFalse(TenantValidator::isValid(self::TENANT, self::TENANT, $iss), $iss);
         }

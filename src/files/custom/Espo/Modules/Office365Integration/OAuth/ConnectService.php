@@ -33,7 +33,6 @@ use GuzzleHttp\Exception\GuzzleException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Provider\GenericProvider;
 use League\OAuth2\Client\Token\AccessTokenInterface;
-use Throwable;
 
 /**
  * Per-user authorization-code flow with `state` and PKCE.
@@ -132,22 +131,14 @@ class ConnectService
 
         $tokens = $this->exchangeCode($provider, $code, $verifier);
 
-        $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
-        $isNewTokenRecord = $oAuthAccount->isNew();
+        // Verify with the new access token before storing anything: if this fails (another user's mailbox, profile
+        // unreadable), the user's current connection and its tokens stay exactly as they were.
+        $me = [];
+        $msUserId = $this->verifyProfile($tokens->getToken(), $account, $me);
 
+        $oAuthAccount = $this->getOrCreateOAuthAccount($account, $provider, $user);
         $this->setTokens($oAuthAccount, $tokens);
         $this->entityManager->saveEntity($oAuthAccount);
-
-        $me = [];
-
-        try {
-            $msUserId = $this->verifyProfile($oAuthAccount, $account, $me);
-        } catch (Throwable $e) {
-            // The tokens just stored belong to a connection that is not being made: do not keep them.
-            $this->discardTokens($oAuthAccount, $isNewTokenRecord);
-
-            throw $e;
-        }
 
         if ($account->getMsUserId() && $account->getMsUserId() !== $msUserId) {
             // A different mailbox: previous mappings and delta tokens are meaningless now.
@@ -323,18 +314,18 @@ class ConnectService
     }
 
     /**
-     * Read the Microsoft 365 profile with the new tokens and check the mailbox may be connected to this user.
+     * Read the Microsoft 365 profile with the new access token and check the mailbox may be connected to this user.
      *
      * @param-out array<string, mixed> $me
      * @return string The Microsoft 365 user ID.
      * @throws Error
      * @throws Conflict
      */
-    private function verifyProfile(OAuthAccount $oAuthAccount, Office365Account $account, mixed &$me): string
+    private function verifyProfile(string $accessToken, Office365Account $account, mixed &$me): string
     {
         try {
             $me = $this->graphClientFactory
-                ->createForOAuthAccount($oAuthAccount->getId())
+                ->createForAccessToken($accessToken)
                 ->get('/me', ['$select' => 'id,displayName,mail,userPrincipalName']);
         } catch (GraphException|AuthException $e) {
             throw new Error("Could not read the Microsoft 365 profile: " . $e->getMessage());
@@ -349,21 +340,6 @@ class ConnectService
         $this->assertNotConnectedElsewhere($msUserId, $account);
 
         return $msUserId;
-    }
-
-    /**
-     * Remove tokens stored for a connection that failed: a token record created for it is deleted; an existing one
-     * (whose tokens were just overwritten) is emptied.
-     */
-    private function discardTokens(OAuthAccount $oAuthAccount, bool $isNewTokenRecord): void
-    {
-        if ($isNewTokenRecord) {
-            $this->entityManager->getRDBRepository(OAuthAccount::ENTITY_TYPE)->deleteFromDb($oAuthAccount->getId());
-
-            return;
-        }
-
-        $this->clearTokens($oAuthAccount);
     }
 
     /**

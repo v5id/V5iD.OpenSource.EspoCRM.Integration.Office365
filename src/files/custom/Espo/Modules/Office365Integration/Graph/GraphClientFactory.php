@@ -42,6 +42,15 @@ class GraphClientFactory
         return $this->createForOAuthAccount($oAuthAccountId);
     }
 
+    /**
+     * A client for a freshly obtained access token that is not stored yet (used to verify a connection before
+     * anything is saved).
+     */
+    public function createForAccessToken(string $accessToken): GraphClient
+    {
+        return new GraphClient(fn () => $accessToken);
+    }
+
     public function createForOAuthAccount(string $oAuthAccountId): GraphClient
     {
         /** @var ?Tokens $tokens */

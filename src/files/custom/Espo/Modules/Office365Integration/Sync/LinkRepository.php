@@ -15,6 +15,8 @@ use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression;
+use PDOException;
+use Throwable;
 
 /**
  * Persistence for EspoCRM record <-> Microsoft 365 item mappings.
@@ -125,9 +127,39 @@ class LinkRepository
             'pendingAction' => $pendingAction,
         ]);
 
-        $this->entityManager->saveEntity($link);
+        try {
+            $this->entityManager->saveEntity($link);
+        } catch (Throwable $e) {
+            // One link per account and record (unique index). Another request created it first (two saves at once,
+            // or a backfill racing a hook): use that link, with this request's work queued on it.
+            $existing = self::isDuplicateKey($e) ? $this->findForTarget($accountId, $targetType, $targetId) : null;
+
+            if (!$existing) {
+                throw $e;
+            }
+
+            if ($pendingAction !== Office365SyncLink::ACTION_NONE) {
+                $this->markPending($existing, $pendingAction);
+            }
+
+            return $existing;
+        }
 
         return $link;
+    }
+
+    private static function isDuplicateKey(Throwable $e): bool
+    {
+        for ($current = $e; $current; $current = $current->getPrevious()) {
+            if ($current instanceof PDOException) {
+                // 23000: MySQL/MariaDB integrity constraint violation; 23505: PostgreSQL unique violation.
+                $state = (string) ($current->errorInfo[0] ?? $current->getCode());
+
+                return $state === '23505' || ($state === '23000' && (int) ($current->errorInfo[1] ?? 1062) === 1062);
+            }
+        }
+
+        return false;
     }
 
     /**

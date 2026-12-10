@@ -47,17 +47,17 @@ final class TenantValidator
     }
 
     /**
-     * Issuer hosts and the path each uses after the tenant ID. The module signs users in through the global
-     * Microsoft Entra authority (Office365Config::AUTHORITY), so only its issuers are accepted:
-     * v2 "https://login.microsoftonline.com/{tid}/v2.0" and v1 "https://sts.windows.net/{tid}/".
+     * The exact issuer forms of the global Microsoft Entra authority (Office365Config::AUTHORITY): host => path
+     * pattern, matched against the raw path. v2 "https://login.microsoftonline.com/{tid}/v2.0" and
+     * v1 "https://sts.windows.net/{tid}/".
      */
     private const ISSUERS = [
-        'login.microsoftonline.com' => ['v2.0'],
-        'sts.windows.net' => [],
+        'login.microsoftonline.com' => '#^/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/v2\.0$#iD',
+        'sts.windows.net' => '#^/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/$#iD',
     ];
 
     /**
-     * The tenant ID of an Entra ID issuer, or null if the issuer is not exactly one of the expected forms.
+     * The tenant ID of an Entra ID issuer, or null unless the issuer is exactly one of the expected forms.
      */
     public static function tenantFromIssuer(string $iss): ?string
     {
@@ -65,27 +65,28 @@ final class TenantValidator
 
         if (
             !is_array($parts) ||
-            strtolower($parts['scheme'] ?? '') !== 'https' ||
+            ($parts['scheme'] ?? '') !== 'https' ||
             isset($parts['port']) || isset($parts['user']) || isset($parts['pass']) ||
-            isset($parts['query']) || isset($parts['fragment'])
+            isset($parts['query']) || isset($parts['fragment']) ||
+            str_contains($iss, '?') || str_contains($iss, '#')
         ) {
             return null;
         }
 
-        $host = strtolower($parts['host'] ?? '');
+        $host = $parts['host'] ?? '';
 
         if (!array_key_exists($host, self::ISSUERS)) {
             return null;
         }
 
-        $segments = array_values(array_filter(explode('/', $parts['path'] ?? ''), fn ($s) => $s !== ''));
-        $candidate = array_shift($segments);
+        // Nothing but scheme, host and path: rebuilding must give the original string back.
+        $path = $parts['path'] ?? '';
 
-        if (!is_string($candidate) || !self::isGuid($candidate) || $segments !== self::ISSUERS[$host]) {
+        if ('https://' . $host . $path !== $iss) {
             return null;
         }
 
-        return $candidate;
+        return preg_match(self::ISSUERS[$host], $path, $m) ? $m[1] : null;
     }
 
     /**

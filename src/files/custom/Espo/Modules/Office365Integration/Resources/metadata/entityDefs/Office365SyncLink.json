@@ -107,6 +107,7 @@
             ]
         },
         "accountTarget": {
+            "type": "unique",
             "columns": [
                 "office365AccountId",
                 "targetType",

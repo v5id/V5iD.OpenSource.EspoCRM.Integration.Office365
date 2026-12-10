@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.6 – 2026-12-10
+
+Fixes from the third code review of PR #1.
+
+- Reconnecting no longer risks the current connection: the new access token is checked (profile readable, mailbox
+  not connected to another user) before anything is stored. A failed reconnect leaves the existing tokens untouched.
+- Sync links are unique per account and record (unique index). A link created at the same moment by another request
+  (two saves at once, or a backfill racing a save) is reused with the work queued on it, so no duplicate Outlook item
+  is created. The upgrade removes duplicates left by earlier versions before adding the index.
+- SSO issuer check compares the raw issuer exactly: a trailing or doubled slash, a missing v1 trailing slash, an
+  empty query or fragment, and different letter case are rejected.
+
 ## 0.1.5 – 2026-12-10
 
 Fixes from the second code review of PR #1.
