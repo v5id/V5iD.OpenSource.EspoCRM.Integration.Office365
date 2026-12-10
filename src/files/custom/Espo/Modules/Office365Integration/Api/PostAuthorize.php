@@ -15,6 +15,7 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\OAuth\ConnectService;
 
 /**
@@ -29,6 +30,8 @@ class PostAuthorize implements Action
 
     public function process(Request $request): Response
     {
+        UserAccess::assertCanConnect($this->user);
+
         return ResponseComposer::json(['url' => $this->connectService->startAuthorization($this->user)]);
     }
 }

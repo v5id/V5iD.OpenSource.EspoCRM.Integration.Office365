@@ -14,6 +14,7 @@ use DateTimeImmutable;
 use Espo\Core\Job\Preparator;
 use Espo\Core\Job\Preparator\CollectionHelper;
 use Espo\Core\Job\Preparator\Data;
+use Espo\Entities\User;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
 use Espo\ORM\EntityManager;
 
@@ -35,6 +36,8 @@ class SyncAccountsPreparator implements Preparator
             ->where([
                 'status' => Office365Account::STATUS_CONNECTED,
                 'userAdditional.isActive' => true,
+                // Internal users only (see UserAccess): never portal, API or system users.
+                'userAdditional.type' => [User::TYPE_REGULAR, User::TYPE_ADMIN, User::TYPE_SUPER_ADMIN],
                 'OR' => [
                     ['syncMail' => true],
                     ['syncCalendar' => true],

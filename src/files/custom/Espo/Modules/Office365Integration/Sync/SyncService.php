@@ -12,7 +12,9 @@ namespace Espo\Modules\Office365Integration\Sync;
 
 use Espo\Core\Field\DateTime;
 use Espo\Core\Utils\Log;
+use Espo\Entities\User;
 use Espo\Modules\Office365Integration\Account\AccountService;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Calendar\CalendarSync;
 use Espo\Modules\Office365Integration\Contacts\ContactSync;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
@@ -88,6 +90,11 @@ class SyncService
 
         if (!$user || !$user->get('isActive')) {
             return ['skipped' => 'user inactive'];
+        }
+
+        if (!$user instanceof User || !UserAccess::canConnect($user)) {
+            // E.g. a connection made by a portal user before 0.1.8, or a user since changed to a portal user.
+            return ['skipped' => 'not an internal user'];
         }
 
         $summary = [];

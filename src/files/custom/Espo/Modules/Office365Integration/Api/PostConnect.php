@@ -16,6 +16,7 @@ use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Account\AccountService;
 use Espo\Modules\Office365Integration\Account\SettingsService;
 use Espo\Modules\Office365Integration\OAuth\ConnectService;
@@ -34,6 +35,8 @@ class PostConnect implements Action
 
     public function process(Request $request): Response
     {
+        UserAccess::assertCanConnect($this->user);
+
         $body = $request->getParsedBody();
 
         $code = $body->code ?? null;

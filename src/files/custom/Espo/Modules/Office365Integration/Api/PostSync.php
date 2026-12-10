@@ -16,6 +16,7 @@ use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Account\AccountService;
 use Espo\Modules\Office365Integration\Account\SettingsService;
 
@@ -32,6 +33,8 @@ class PostSync implements Action
 
     public function process(Request $request): Response
     {
+        UserAccess::assertCanConnect($this->user);
+
         $account = $this->accountService->findByUserId($this->user->getId());
 
         if (!$account || !$account->isConnected()) {

@@ -21,6 +21,7 @@ use Espo\Entities\OAuthAccount;
 use Espo\Entities\OAuthProvider;
 use Espo\Entities\User;
 use Espo\Modules\Office365Integration\Account\AccountService;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
 use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\Modules\Office365Integration\Graph\AuthException;
@@ -62,6 +63,8 @@ class ConnectService
      */
     public function startAuthorization(User $user): string
     {
+        UserAccess::assertCanConnect($user);
+
         $provider = $this->requireProvider();
         $account = $this->accountService->getOrCreateForUser($user);
 
@@ -110,6 +113,8 @@ class ConnectService
      */
     public function complete(User $user, string $code, string $state): Office365Account
     {
+        UserAccess::assertCanConnect($user);
+
         $provider = $this->requireProvider();
         $account = $this->accountService->findByUserId($user->getId());
 

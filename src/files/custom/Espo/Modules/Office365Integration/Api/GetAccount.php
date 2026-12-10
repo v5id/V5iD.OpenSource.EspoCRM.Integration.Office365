@@ -15,6 +15,7 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Account\AccountService;
 use Espo\Modules\Office365Integration\OAuth\ProviderResolver;
 use Espo\Modules\Office365Integration\Office365Config;
@@ -33,6 +34,8 @@ class GetAccount implements Action
 
     public function process(Request $request): Response
     {
+        UserAccess::assertCanConnect($this->user);
+
         return ResponseComposer::json([
             'isConfigured' => $this->providerResolver->getActive() !== null,
             'allowedFeatures' => $this->config->getAllowedFeatures(),

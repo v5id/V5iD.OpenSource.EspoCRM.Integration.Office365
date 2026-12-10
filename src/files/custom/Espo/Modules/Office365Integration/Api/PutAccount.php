@@ -15,6 +15,7 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Entities\User;
+use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Account\AccountService;
 use Espo\Modules\Office365Integration\Account\SettingsService;
 
@@ -31,6 +32,8 @@ class PutAccount implements Action
 
     public function process(Request $request): Response
     {
+        UserAccess::assertCanConnect($this->user);
+
         $account = $this->settingsService->update($this->user, $request->getParsedBody());
 
         if ($account->isConnected()) {

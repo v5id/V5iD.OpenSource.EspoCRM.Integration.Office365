@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.8 – 2026-12-10
+
+Fixes from the fifth code review of PR #1.
+
+Security
+- Portal users could use the Microsoft 365 API actions through a portal's API (`api/v1/portal-access/{portalId}/…`):
+  read the connection settings and start a connection. The page was hidden only in the client. All user actions
+  (account, settings, authorize, connect, disconnect, sync) now allow internal users only (regular users and
+  administrators) on the server; portal, API and system users get 403. The connect service checks the same, and the
+  scheduled sync skips connections of users who are not internal (e.g. made by a portal user on an earlier version,
+  or a user later changed to a portal user).
+
+Not changed
+- `openid` is not added to the default OIDC scopes: EspoCRM always adds it itself when it builds the authorization
+  request (`Espo\Tools\Oidc\Service::getAuthorizationData`), and its own defaults also leave it out.
+
 ## 0.1.7 – 2026-12-10
 
 Fixes from the fourth code review of PR #1.
