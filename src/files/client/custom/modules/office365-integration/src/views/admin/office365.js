@@ -84,6 +84,15 @@ define('office365-integration:views/admin/office365', ['views/settings/record/ed
             addRow('OIDC', s.ssoConfigured ?
                 'Configured (authentication method: ' + (s.authenticationMethod || 'Espo') + ')' : 'Not configured');
 
+            if (s.intlAvailable === false) {
+                const warning = document.createElement('div');
+                warning.className = 'alert alert-warning';
+                warning.textContent = 'The PHP intl extension is not installed. Calendar sync still works, but ' +
+                    'events are sent to Outlook with IANA time zone names and Outlook events in a Windows time zone ' +
+                    'cannot be imported. Install php-intl and restart PHP.';
+                body.appendChild(warning);
+            }
+
             const uriTitle = document.createElement('div');
             uriTitle.innerHTML = '<strong></strong>';
             uriTitle.firstChild.textContent = t('Redirect URIs') + ' (Web platform):';

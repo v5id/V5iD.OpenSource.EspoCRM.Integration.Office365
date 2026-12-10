@@ -286,7 +286,7 @@ final class EventMapper
             return new DateTimeZone($name);
         } catch (Exception) {}
 
-        if (class_exists(IntlTimeZone::class)) {
+        if (self::hasIntl()) {
             $iana = IntlTimeZone::getIDForWindowsID($name);
 
             if (is_string($iana) && $iana !== '') {
@@ -300,15 +300,22 @@ final class EventMapper
     }
 
     /**
-     * Graph documents Windows time zone names; convert from IANA when possible.
+     * The time zone name to send to Graph for a user's IANA time zone.
+     *
+     * Windows names are Graph's broadest option, so the zone is converted with PHP's intl extension. Without intl
+     * (EspoCRM does not require it), or for a zone intl cannot convert, the IANA name itself is sent: Graph's calendar
+     * API also accepts IANA names (its "additional time zones"). Sending UTC instead would move all-day events by a
+     * day for users far from UTC.
+     *
+     * @param ?bool $useIntl For tests; null detects the extension.
      */
-    public static function toWindowsZone(string $iana): string
+    public static function toWindowsZone(string $iana, ?bool $useIntl = null): string
     {
         if ($iana === '' || strcasecmp($iana, 'UTC') === 0) {
             return 'UTC';
         }
 
-        if (class_exists(IntlTimeZone::class)) {
+        if ($useIntl ?? self::hasIntl()) {
             $windows = IntlTimeZone::getWindowsID($iana);
 
             if (is_string($windows) && $windows !== '') {
@@ -316,7 +323,19 @@ final class EventMapper
             }
         }
 
-        return 'UTC';
+        try {
+            return (new DateTimeZone($iana))->getName();
+        } catch (Exception) {
+            return 'UTC';
+        }
+    }
+
+    /**
+     * Whether PHP's intl extension is available (needed to convert between Windows and IANA time zone names).
+     */
+    public static function hasIntl(): bool
+    {
+        return class_exists(IntlTimeZone::class);
     }
 
     private static function bodyToText(mixed $body): string

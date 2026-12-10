@@ -29,6 +29,9 @@ class EventMapperTest extends TestCase
         $this->assertSame('https://teams.microsoft.com/l/meetup-join/x', $a['joinUrl']);
     }
 
+    /**
+     * @requires extension intl
+     */
     public function testWindowsTimeZoneIsConverted(): void
     {
         $a = EventMapper::toEspoAttributes([
@@ -108,6 +111,9 @@ class EventMapperTest extends TestCase
         $this->assertSame(['dateTime' => '2026-12-10T15:30:00', 'timeZone' => 'UTC'], $p['end']);
     }
 
+    /**
+     * @requires extension intl
+     */
     public function testToGraphAllDayIsExclusiveAndAnchoredToUserZone(): void
     {
         $p = EventMapper::toGraphEvent([
@@ -219,5 +225,26 @@ class EventMapperTest extends TestCase
             EventMapper::hydrateFromMaster($occ, $master)['iCalUId'],
             EventMapper::hydrateFromMaster($occOtherMailbox, $master)['iCalUId']
         );
+    }
+
+    /**
+     * @requires extension intl
+     */
+    public function testZoneSentAsWindowsNameWithIntl(): void
+    {
+        $this->assertSame('Pacific Standard Time', EventMapper::toWindowsZone('America/Los_Angeles', true));
+    }
+
+    public function testZoneFallsBackToIanaNameWithoutIntl(): void
+    {
+        $this->assertSame('America/Los_Angeles', EventMapper::toWindowsZone('America/Los_Angeles', false));
+        $this->assertSame('Europe/Berlin', EventMapper::toWindowsZone('Europe/Berlin', false));
+    }
+
+    public function testUtcAndUnknownZones(): void
+    {
+        $this->assertSame('UTC', EventMapper::toWindowsZone('', false));
+        $this->assertSame('UTC', EventMapper::toWindowsZone('utc', false));
+        $this->assertSame('UTC', EventMapper::toWindowsZone('Not/AZone', false));
     }
 }

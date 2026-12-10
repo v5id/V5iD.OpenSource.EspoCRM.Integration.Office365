@@ -10,8 +10,11 @@ their own Microsoft account (delegated OAuth); nothing reads mailboxes tenant-wi
 | **Contacts** | Two-way sync between the contacts assigned to the user and a dedicated Outlook contact folder (`EspoCRM` by default). |
 | **Microsoft sign-in** | Fills EspoCRM's built-in OIDC settings for Entra ID, and adds a tenant check that EspoCRM's OIDC login does not do by itself (see [Security](#security)). |
 
-**Requirements:** EspoCRM 9.3 or later (10.x included), PHP 8.3+, a configured cron, a Microsoft 365 tenant where you
-can create an app registration and grant admin consent.
+**Requirements:** EspoCRM 9.3 or later (10.x included), PHP 8.3+ with the `intl` and `mbstring` extensions, a
+configured cron, a Microsoft 365 tenant where you can create an app registration and grant admin consent.
+EspoCRM itself requires `mbstring` but not `intl`; the integration uses `intl` to convert between Windows and IANA
+time zone names (install `php-intl`). Without it, calendar sync falls back to IANA names, and the setup page shows
+a warning.
 
 ## Install
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.13 – 2026-12-10
+
+Fix from the tenth code review of PR #1.
+
+- PHP extensions declared: `composer.json` requires `ext-intl` and `ext-mbstring`, and the README lists them.
+  EspoCRM itself requires `mbstring` but not `intl`. The integration uses `intl` to convert between Windows and
+  IANA time zone names.
+- Without `intl`, events created or updated in EspoCRM are now sent to Outlook with the user's IANA time zone name
+  (Graph's calendar API also accepts these) instead of UTC, which put all-day events on the wrong day for users far
+  from UTC. The setup page warns when `intl` is missing. Incoming events are requested in UTC, so they do not depend
+  on it.
+
 ## 0.1.12 – 2026-12-10
 
 Fix from the ninth code review of PR #1.

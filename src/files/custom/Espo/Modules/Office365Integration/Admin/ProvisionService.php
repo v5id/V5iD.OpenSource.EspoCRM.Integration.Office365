@@ -18,6 +18,7 @@ use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Core\Utils\Crypt;
 use Espo\Entities\OAuthProvider;
 use Espo\Entities\ScheduledJob;
+use Espo\Modules\Office365Integration\Calendar\EventMapper;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
 use Espo\Modules\Office365Integration\OAuth\ProviderResolver;
 use Espo\Modules\Office365Integration\Office365Config;
@@ -75,6 +76,8 @@ class ProvisionService
             ->findOne();
 
         return [
+            // Without intl, Windows time zone names from Outlook cannot be converted (see EventMapper).
+            'intlAvailable' => EventMapper::hasIntl(),
             'tenantId' => $this->office365Config->getTenantId(),
             'clientId' => $clientId,
             'providerId' => $provider?->getId(),
