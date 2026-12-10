@@ -25,6 +25,31 @@ class AddressBook
     /**
      * Find a record of the given type that has the email address (case-insensitive).
      */
+    /**
+     * All records of the type with this email address (IDs only).
+     *
+     * @return Entity[]
+     */
+    public function findAllByEmail(string $entityType, string $address, int $limit = 20): array
+    {
+        $address = strtolower(trim($address));
+
+        if ($address === '' || !$this->entityManager->getDefs()->getEntity($entityType)->hasRelation('emailAddresses')) {
+            return [];
+        }
+
+        return iterator_to_array(
+            $this->entityManager
+                ->getRDBRepository($entityType)
+                ->select(['id'])
+                ->join('emailAddresses', 'office365EmailAddress')
+                ->where(['office365EmailAddress.lower' => $address])
+                ->limit(0, $limit)
+                ->find(),
+            false
+        );
+    }
+
     public function findByEmail(string $entityType, string $address): ?Entity
     {
         $address = strtolower(trim($address));

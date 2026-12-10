@@ -23,6 +23,7 @@ use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
 use Espo\Modules\Office365Integration\Sync\CreateReconciler;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
+use Espo\Modules\Office365Integration\Sync\RecordAccess;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\Modules\Office365Integration\Util\AddressBook;
 use Espo\Core\Entities\Person;
@@ -55,6 +56,7 @@ class ContactSync
         private PhoneNumberSaver $phoneNumberSaver,
         private AddressBook $addressBook,
         private CreateReconciler $createReconciler,
+        private RecordAccess $recordAccess,
         private Log $log,
     ) {}
 
@@ -328,6 +330,14 @@ class ContactSync
 
                 $link = null;
             } else {
+                if (!$this->recordAccess->canEdit($account->getUserId(), $entity)) {
+                    // The user may no longer edit this contact (reassigned, permissions changed): never write their
+                    // Outlook data into it. Drop the mapping; the CRM contact and the Outlook copy stay as they are.
+                    $this->linkRepository->removeIfUnchanged($link);
+
+                    return;
+                }
+
                 $this->save($account, $entity, ContactMapper::fromGraph($contact), false);
                 $this->linkRepository->markSynced($link, $remoteId, $changeKey);
 
@@ -350,7 +360,7 @@ class ContactSync
         }
 
         $mapped = ContactMapper::fromGraph($contact);
-        $entity = $this->findByEmails($mapped['emails']);
+        $entity = $this->findByEmails($mapped['emails'], $account->getUserId());
 
         if ($entity) {
             $existing = $this->linkRepository->findForTarget($account->getId(), 'Contact', $entity->getId());
@@ -452,15 +462,20 @@ class ContactSync
     }
 
     /**
+     * An existing contact with one of these addresses that the user may edit. Contacts the user may not edit are
+     * never matched (an Outlook contact can carry any address), so the Outlook contact becomes a new CRM contact.
+     *
      * @param string[] $emails
      */
-    private function findByEmails(array $emails): ?Entity
+    private function findByEmails(array $emails, string $userId): ?Entity
     {
         foreach ($emails as $address) {
-            $found = $this->addressBook->findByEmail('Contact', $address);
+            foreach ($this->addressBook->findAllByEmail('Contact', $address) as $found) {
+                $entity = $this->entityManager->getEntityById('Contact', $found->getId());
 
-            if ($found) {
-                return $this->entityManager->getEntityById('Contact', $found->getId());
+                if ($entity && $this->recordAccess->canEdit($userId, $entity)) {
+                    return $entity;
+                }
             }
         }
 

@@ -10,12 +10,18 @@
 
 namespace Espo\Modules\Office365Integration\Mail;
 
+use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Mail\Importer;
 use Espo\Core\Mail\Importer\Data as ImporterData;
 use Espo\Core\Mail\MessageWrapper;
 use Espo\Core\Mail\Parsers\MailMimeParser;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
+use Espo\Modules\Office365Integration\Sync\RecordAccess;
 use Espo\ORM\EntityManager;
+use Throwable;
+use ZBateson\MailMimeParser\Message as MimeMessage;
+use ZBateson\MailMimeParser\Message\MimePart;
 
 /**
  * Imports raw MIME through EspoCRM's own importer, so duplicate detection (Message-ID), parent look-up,
@@ -27,6 +33,8 @@ class MailImporter
         private Importer $importer,
         private MailMimeParser $parser,
         private EntityManager $entityManager,
+        private RecordAccess $recordAccess,
+        private FileStorageManager $fileStorageManager,
     ) {}
 
     public function import(string $mime, string $userId): ?Email
@@ -44,6 +52,8 @@ class MailImporter
     public const EXISTING_VISIBLE = 'visible';
     public const EXISTING_LINKED = 'linked';
     public const EXISTING_MISMATCH = 'mismatch';
+    /** Headers match: compare the downloaded message's content before sharing (linkIfSameContent). */
+    public const EXISTING_VERIFY = 'verify';
 
     /**
      * EspoCRM's importer stores at most this many characters of the subject.
@@ -53,29 +63,21 @@ class MailImporter
     /**
      * Decide what to do with a message whose Message-ID may already exist in EspoCRM.
      *
-     * Message-ID is chosen by the sender, so it is not proof that the user may see an existing record. An existing
-     * email is shared with the user only if they can already see it, or if the message in their mailbox matches it
-     * (sender, subject and sent time). A mismatch is not imported: EspoCRM's importer would also attach the user to
-     * the existing record by Message-ID.
+     * Message-ID, sender, subject and date are all chosen by the sender, so they never prove that the user may see an
+     * existing record. An existing email is shared with the user only if:
+     * - they may already read it (EspoCRM permissions), or
+     * - the message in their mailbox has the same content: its headers match (a quick pre-check; then
+     *   EXISTING_VERIFY is returned and the caller downloads the message for linkIfSameContent()), and its body and
+     *   every attachment are identical to what EspoCRM stores. Someone able to produce that copy already has the
+     *   content, so nothing is disclosed.
+     * Anything else is not imported: EspoCRM's importer would attach the user to the existing record by Message-ID.
      *
      * @param array{subject?: ?string, from?: ?string, sentDateTime?: ?string} $remote Metadata from Graph.
      * @return self::EXISTING_* constant.
      */
     public function resolveExisting(string $internetMessageId, string $userId, array $remote): string
     {
-        $internetMessageId = trim($internetMessageId);
-
-        if ($internetMessageId === '') {
-            return self::EXISTING_NONE;
-        }
-
-        $bare = trim($internetMessageId, '<>');
-
-        /** @var ?Email $email */
-        $email = $this->entityManager
-            ->getRDBRepository(Email::ENTITY_TYPE)
-            ->where(['messageId' => ['<' . $bare . '>', $bare]])
-            ->findOne();
+        $email = $this->findByMessageId($internetMessageId);
 
         if (!$email) {
             return self::EXISTING_NONE;
@@ -89,6 +91,12 @@ class MailImporter
             return self::EXISTING_VISIBLE;
         }
 
+        if ($this->recordAccess->canRead($userId, $email)) {
+            $relation->relateById($userId);
+
+            return self::EXISTING_LINKED;
+        }
+
         $matches = self::matches(
             $remote,
             (string) $email->get('name'),
@@ -96,13 +104,130 @@ class MailImporter
             $email->get('dateSent')
         );
 
-        if (!$matches) {
+        return $matches ? self::EXISTING_VERIFY : self::EXISTING_MISMATCH;
+    }
+
+    /**
+     * Share an existing email with the user if the message from their mailbox has identical content.
+     *
+     * @return self::EXISTING_* constant: NONE (the email no longer exists: import), LINKED or MISMATCH.
+     */
+    public function linkIfSameContent(string $internetMessageId, string $userId, string $mime): string
+    {
+        $email = $this->findByMessageId($internetMessageId);
+
+        if (!$email) {
+            return self::EXISTING_NONE;
+        }
+
+        try {
+            $same = self::fingerprintMime($mime) === $this->fingerprintStored($email);
+        } catch (Throwable) {
+            $same = false;
+        }
+
+        if (!$same) {
             return self::EXISTING_MISMATCH;
         }
 
-        $relation->relateById($userId);
+        $this->entityManager
+            ->getRDBRepository(Email::ENTITY_TYPE)
+            ->getRelation($email, 'users')
+            ->relateById($userId);
 
         return self::EXISTING_LINKED;
+    }
+
+    /**
+     * Content fingerprint of a raw message, built the way EspoCRM's parser stores it: the HTML parts (joined) or
+     * else the text parts, as visible text, and the SHA-256 of every attachment part (inline ones included).
+     *
+     * @return array{body: string, attachments: string[]}
+     */
+    public static function fingerprintMime(string $mime): array
+    {
+        $message = MimeMessage::from($mime, false);
+
+        $html = [];
+        $text = [];
+
+        for ($i = 0; $i < $message->getHtmlPartCount(); $i++) {
+            $html[] = (string) $message->getHtmlPart($i)?->getContent();
+        }
+
+        for ($i = 0; $i < $message->getTextPartCount(); $i++) {
+            $text[] = (string) $message->getTextPart($i)?->getContent();
+        }
+
+        $body = implode('<br>', $html);
+
+        if ($body === '') {
+            $body = implode("\n", $text);
+        }
+
+        $attachments = [];
+
+        foreach ($message->getAllAttachmentParts() as $part) {
+            if ($part instanceof MimePart) {
+                $attachments[] = hash('sha256', (string) $part->getBinaryContentStream()?->getContents());
+            }
+        }
+
+        sort($attachments);
+
+        return ['body' => self::visibleText($body), 'attachments' => $attachments];
+    }
+
+    /**
+     * @return array{body: string, attachments: string[]}
+     */
+    private function fingerprintStored(Email $email): array
+    {
+        $attachments = [];
+
+        $list = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->where([
+                'OR' => [
+                    ['parentType' => Email::ENTITY_TYPE, 'parentId' => $email->getId()],
+                    ['relatedType' => Email::ENTITY_TYPE, 'relatedId' => $email->getId()],
+                ],
+            ])
+            ->find();
+
+        foreach ($list as $attachment) {
+            $attachments[] = hash('sha256', $this->fileStorageManager->getContents($attachment));
+        }
+
+        sort($attachments);
+
+        return ['body' => self::visibleText((string) $email->get('body')), 'attachments' => $attachments];
+    }
+
+    /**
+     * Text as a reader sees it: tags removed (so EspoCRM's rewritten inline-image links do not matter), entities
+     * decoded, whitespace folded.
+     */
+    public static function visibleText(string $body): string
+    {
+        $text = html_entity_decode(strip_tags($body), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
+    }
+
+    private function findByMessageId(string $internetMessageId): ?Email
+    {
+        $bare = trim(trim($internetMessageId), '<>');
+
+        if ($bare === '') {
+            return null;
+        }
+
+        /** @var ?Email */
+        return $this->entityManager
+            ->getRDBRepository(Email::ENTITY_TYPE)
+            ->where(['messageId' => ['<' . $bare . '>', $bare]])
+            ->findOne();
     }
 
     /**

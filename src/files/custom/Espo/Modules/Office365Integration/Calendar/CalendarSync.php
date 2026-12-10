@@ -24,6 +24,7 @@ use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
 use Espo\Modules\Office365Integration\Sync\CreateReconciler;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
+use Espo\Modules\Office365Integration\Sync\RecordAccess;
 use Espo\Modules\Office365Integration\Sync\WriteOptions;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
@@ -67,6 +68,7 @@ class CalendarSync
         private Config $espoConfig,
         private AddressBook $addressBook,
         private CreateReconciler $createReconciler,
+        private RecordAccess $recordAccess,
         private Log $log,
     ) {}
 
@@ -320,8 +322,18 @@ class CalendarSync
         $link = $this->linkRepository->findByRemoteId($account->getId(), Office365SyncLink::RESOURCE_CALENDAR, $remoteId);
 
         if (isset($event['@removed'])) {
-            if ($link) {
+            if (!$link) {
+                return;
+            }
+
+            // A calendarView delta also reports "deleted" for an event that only left the synced date range (e.g.
+            // moved beyond it). Only a missing event is a deletion; a surviving one is applied as an update.
+            $current = $this->fetchEvent($client, $remoteId);
+
+            if ($current === null) {
                 $this->handleRemoteDelete($account, $link);
+            } else {
+                $this->handleRemoteUpdate($account, $link, $current);
             }
 
             return;
@@ -398,10 +410,23 @@ class CalendarSync
             return;
         }
 
+        $userId = $account->getUserId();
+
+        if (!$this->recordAccess->canRead($userId, $entity)) {
+            // The user may no longer see this meeting: drop the mapping and leave the CRM record alone.
+            $this->linkRepository->removeIfUnchanged($link);
+
+            return;
+        }
+
         $attributes = EventMapper::toEspoAttributes($event);
 
-        $this->apply($entity, $attributes);
-        $this->entityManager->saveEntity($entity, WriteOptions::forUser($account->getUserId()));
+        // Outlook data is written into the CRM record only if the user may edit it; their own response below only
+        // needs read access (they are an attendee).
+        if ($this->recordAccess->canEdit($userId, $entity)) {
+            $this->apply($entity, $attributes);
+            $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
+        }
 
         // The user may have accepted or declined in Outlook.
         if (isset($event['responseStatus']) && $entity->getEntityType() === 'Meeting') {
@@ -432,13 +457,25 @@ class CalendarSync
         $isOrganizer = !empty($event['isOrganizer']);
         $userId = $account->getUserId();
 
+        // The same meeting in several connected users' calendars becomes one CRM record, matched by iCalUId. An
+        // iCalUId can be chosen (e.g. by importing an .ics file), so only a meeting the user may already read is
+        // matched; otherwise the Outlook event becomes a new meeting of the user's own.
         $entity = null;
 
         if (!empty($attributes['uid'])) {
-            $entity = $this->entityManager
+            $candidates = $this->entityManager
                 ->getRDBRepository('Meeting')
                 ->where(['uid' => $attributes['uid']])
-                ->findOne();
+                ->limit(0, 20)
+                ->find();
+
+            foreach ($candidates as $candidate) {
+                if ($this->recordAccess->canRead($userId, $candidate)) {
+                    $entity = $candidate;
+
+                    break;
+                }
+            }
         }
 
         if ($entity) {
@@ -455,7 +492,7 @@ class CalendarSync
                 return;
             }
 
-            if ($isOrganizer) {
+            if ($isOrganizer && $this->recordAccess->canEdit($userId, $entity)) {
                 $this->apply($entity, $attributes);
                 $this->entityManager->saveEntity($entity, WriteOptions::forUser($userId));
             }
@@ -593,6 +630,27 @@ class CalendarSync
                 $this->entityManager->saveEntity($link);
             }
         }
+    }
+
+    /**
+     * The event as it is now in the mailbox, or null if it no longer exists.
+     *
+     * @return ?array<string, mixed>
+     * @throws GraphException
+     */
+    private function fetchEvent(GraphClient $client, string $remoteId): ?array
+    {
+        try {
+            $event = $client->get('/me/events/' . rawurlencode($remoteId), [], ['Prefer' => 'outlook.timezone="UTC"']);
+        } catch (GraphException $e) {
+            if ($e->isNotFound()) {
+                return null;
+            }
+
+            throw $e;
+        }
+
+        return is_array($event) && !empty($event['id']) ? $event : null;
     }
 
     private function handleRemoteDelete(Office365Account $account, Office365SyncLink $link): void

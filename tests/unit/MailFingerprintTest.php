@@ -1,0 +1,75 @@
+<?php
+/*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+
+namespace Tests\Unit;
+
+use Espo\Modules\Office365Integration\Mail\MailImporter;
+use PHPUnit\Framework\TestCase;
+
+class MailFingerprintTest extends TestCase
+{
+    private static function message(string $boundary, string $html, string $attachment): string
+    {
+        $lines = [
+            'Message-ID: <fp-1@fabrikam.test>',
+            'From: Ann Lee <ann@fabrikam.test>',
+            'Subject: Figures',
+            'MIME-Version: 1.0',
+            "Content-Type: multipart/mixed; boundary=\"$boundary\"",
+            '',
+            "--$boundary",
+            'Content-Type: text/html; charset=utf-8',
+            '',
+            $html,
+            "--$boundary",
+            'Content-Type: application/pdf; name="f.pdf"',
+            'Content-Disposition: attachment; filename="f.pdf"',
+            'Content-Transfer-Encoding: base64',
+            '',
+            base64_encode($attachment),
+            "--$boundary--",
+            '',
+        ];
+
+        return implode("\r\n", $lines);
+    }
+
+    public function testSameContentInDifferentMimeStructureMatches(): void
+    {
+        $a = MailImporter::fingerprintMime(self::message('A1', '<p>Revenue is <b>4.2M</b>.</p>', 'pdf-bytes'));
+        $b = MailImporter::fingerprintMime(self::message('Z9', '<p>Revenue is <b>4.2M</b>.</p>', 'pdf-bytes'));
+
+        $this->assertSame($a, $b);
+        $this->assertSame('Revenue is 4.2M.', $a['body']);
+        $this->assertCount(1, $a['attachments']);
+    }
+
+    public function testDifferentBodyOrAttachmentDiffers(): void
+    {
+        $original = MailImporter::fingerprintMime(self::message('A1', '<p>Revenue is 4.2M.</p>', 'pdf-bytes'));
+
+        $this->assertNotSame(
+            $original,
+            MailImporter::fingerprintMime(self::message('A1', '<p>hello</p>', 'pdf-bytes'))
+        );
+        $this->assertNotSame(
+            $original,
+            MailImporter::fingerprintMime(self::message('A1', '<p>Revenue is 4.2M.</p>', 'pdf-bytez'))
+        );
+    }
+
+    public function testVisibleTextIgnoresMarkupRewrittenByEspo(): void
+    {
+        $this->assertSame(
+            MailImporter::visibleText('<p>Logo&nbsp;below.</p><img src="cid:logo@x">'),
+            MailImporter::visibleText('<p>Logo&nbsp;below.</p><img src="?entryPoint=attachment&amp;id=abc">')
+        );
+    }
+}

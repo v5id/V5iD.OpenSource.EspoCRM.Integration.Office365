@@ -185,6 +185,14 @@ class MailSync
         return [$work, $imported];
     }
 
+    private function logMismatch(Office365Account $account, string $id): void
+    {
+        $this->log->warning(
+            "Office365: message $id not imported for account {$account->getId()}: its Message-ID belongs to an " .
+            "email in EspoCRM that the user may not see and whose content differs."
+        );
+    }
+
     /**
      * @param array<string, mixed> $item
      * @return bool Whether a message was imported.
@@ -199,6 +207,7 @@ class MailSync
         }
 
         $internetMessageId = (string) ($item['internetMessageId'] ?? '');
+        $verify = false;
 
         if ($internetMessageId !== '') {
             $existing = $this->importer->resolveExisting($internetMessageId, $account->getUserId(), [
@@ -208,21 +217,33 @@ class MailSync
             ]);
 
             if ($existing === MailImporter::EXISTING_MISMATCH) {
-                $this->log->warning(
-                    "Office365: message $id not imported for account {$account->getId()}: its Message-ID belongs " .
-                    "to a different email in EspoCRM."
-                );
+                $this->logMismatch($account, $id);
 
                 return false;
             }
 
-            if ($existing !== MailImporter::EXISTING_NONE) {
+            $verify = $existing === MailImporter::EXISTING_VERIFY;
+
+            if (!$verify && $existing !== MailImporter::EXISTING_NONE) {
                 return false;
             }
         }
 
         try {
             $mime = $client->getRaw('/me/messages/' . rawurlencode($id) . '/$value');
+
+            if ($verify) {
+                // Share the existing email only if this copy has the same content (see MailImporter).
+                $result = $this->importer->linkIfSameContent($internetMessageId, $account->getUserId(), $mime);
+
+                if ($result === MailImporter::EXISTING_MISMATCH) {
+                    $this->logMismatch($account, $id);
+                }
+
+                if ($result !== MailImporter::EXISTING_NONE) {
+                    return false;
+                }
+            }
 
             $this->importer->import($mime, $account->getUserId());
         } catch (AuthException $e) {

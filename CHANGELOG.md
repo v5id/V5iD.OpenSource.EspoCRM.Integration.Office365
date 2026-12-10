@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.14 – 2026-12-10
+
+Fixes from the eleventh code review of PR #1.
+
+Security
+- Mail: an existing CRM email with the same Message-ID is shared with a user only if they may already read it
+  (EspoCRM permissions), or if the message in their mailbox has the same content: body text and every attachment
+  (SHA-256) identical to what EspoCRM stores. Matching headers (sender, subject, date) are only a pre-check; they
+  are sender-controlled and no longer enough on their own.
+- Contacts: an Outlook contact is matched by email address only to a CRM contact the user may edit; otherwise it
+  becomes a new contact of their own. Outlook changes are written only into contacts the user may edit; a linked
+  contact they may no longer edit is unlinked and left unchanged.
+- Calendar: an Outlook event is matched by iCalUId only to a meeting the user may read (an iCalUId can be chosen,
+  e.g. by importing an .ics file); otherwise it becomes a new meeting of their own. Outlook data is written into a
+  meeting only if the user may edit it. Previously such an event could overwrite another user's private meeting and
+  add the user as an attendee.
+- Permission checks load the link-multiple IDs EspoCRM's access checkers use (attendees, teams).
+
+Calendar
+- A "deleted" entry in the calendar delta is confirmed with an event lookup. An event that only left the synced
+  date range (e.g. moved beyond it) is applied as an update; only a missing event deletes its CRM meeting.
+
 ## 0.1.13 – 2026-12-10
 
 Fix from the tenth code review of PR #1.
