@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.9 – 2026-12-10
+
+Fix from the sixth code review of PR #1.
+
+- Contacts are read, updated and deleted through the integration's own folder
+  (`/me/contactFolders/{folderId}/contacts/{id}`), the path Microsoft documents for contacts outside the default
+  folder, instead of `/me/contacts/{id}`. If that shorter path did not find a contact in the folder, a delete would
+  have dropped the CRM link and left the Outlook contact behind.
+
 ## 0.1.8 – 2026-12-10
 
 Fixes from the fifth code review of PR #1.

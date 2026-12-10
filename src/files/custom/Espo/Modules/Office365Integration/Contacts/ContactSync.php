@@ -58,6 +58,15 @@ class ContactSync
         private Log $log,
     ) {}
 
+    /**
+     * A contact in the integration's folder. Graph documents /me/contacts/{id} for the default contacts folder and
+     * the folder-scoped path for contacts in another folder, so the folder-scoped path is used throughout.
+     */
+    private static function contactPath(string $folderId, string $contactId): string
+    {
+        return '/me/contactFolders/' . rawurlencode($folderId) . '/contacts/' . rawurlencode($contactId);
+    }
+
     public function ensureFolder(Office365Account $account, GraphClient $client): string
     {
         $currentId = $account->get('contactFolderId');
@@ -157,7 +166,7 @@ class ContactSync
 
             if ($remoteId) {
                 try {
-                    $client->delete('/me/contacts/' . rawurlencode($remoteId));
+                    $client->delete(self::contactPath($folderId, $remoteId));
                 } catch (GraphException $e) {
                     if (!$e->isNotFound()) {
                         throw $e;
@@ -177,7 +186,7 @@ class ContactSync
 
         if ($remoteId) {
             try {
-                $result = $client->patch('/me/contacts/' . rawurlencode($remoteId), $payload);
+                $result = $client->patch(self::contactPath($folderId, $remoteId), $payload);
             } catch (GraphException $e) {
                 if (!$e->isNotFound()) {
                     throw $e;
@@ -193,7 +202,7 @@ class ContactSync
             $existing = $isRetry ? $this->createReconciler->findCreated($client, $collection, $createKey) : null;
 
             if ($existing) {
-                $result = $client->patch('/me/contacts/' . rawurlencode((string) $existing['id']), $payload);
+                $result = $client->patch(self::contactPath($folderId, (string) $existing['id']), $payload);
             } else {
                 $payload['singleValueExtendedProperties'] = [CreateReconciler::marker($createKey)];
 
@@ -249,7 +258,7 @@ class ContactSync
                 if (is_array($contact)) {
                     // Each contact can take Graph lookups and several saves: keep the lease for the whole page.
                     $lease?->renew();
-                    $this->processRemote($account, $client, $contact);
+                    $this->processRemote($account, $client, $folderId, $contact);
                     $processed++;
                 }
             }
@@ -276,7 +285,12 @@ class ContactSync
     /**
      * @param array<string, mixed> $contact
      */
-    private function processRemote(Office365Account $account, GraphClient $client, array $contact): void
+    private function processRemote(
+        Office365Account $account,
+        GraphClient $client,
+        string $folderId,
+        array $contact,
+    ): void
     {
         $remoteId = (string) ($contact['id'] ?? '');
 
@@ -325,7 +339,7 @@ class ContactSync
             $client,
             $account->getId(),
             Office365SyncLink::RESOURCE_CONTACTS,
-            '/me/contacts/' . rawurlencode($remoteId)
+            self::contactPath($folderId, $remoteId)
         );
 
         if ($ownCreate) {

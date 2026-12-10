@@ -67,7 +67,7 @@ class CreateReconciler
     /**
      * For an item seen in a delta that no link knows: the link whose create produced it, if any.
      *
-     * @param string $itemPath E.g. /me/contacts/{id}.
+     * @param string $itemPath E.g. /me/contactFolders/{folderId}/contacts/{id}.
      * @throws GraphException
      */
     public function matchUnlinked(
