@@ -439,11 +439,12 @@ class CalendarSync
             $existing = $this->linkRepository->findForTarget($account->getId(), 'Meeting', $entity->getId());
 
             if ($existing) {
-                // The event was recreated in Outlook (new ID); follow it.
+                // The event was recreated in Outlook (new ID); follow it. A queued CRM change stays queued and is
+                // applied to the new event by the next push.
                 $existing->set('remoteIsOrganizer', $isOrganizer);
                 $existing->set('remoteSeriesId', $event['seriesMasterId'] ?? null);
                 $existing->set('descriptionHash', self::hashDescription($attributes['description'] ?? null));
-                $this->linkRepository->markSynced($existing, (string) $event['id'], $event['changeKey'] ?? null);
+                $this->linkRepository->adoptRemote($existing, (string) $event['id'], $event['changeKey'] ?? null);
 
                 return;
             }
@@ -488,7 +489,9 @@ class CalendarSync
         $link->set('remoteIsOrganizer', $isOrganizer);
         $link->set('remoteSeriesId', $event['seriesMasterId'] ?? null);
         $link->set('descriptionHash', self::hashDescription($entity->get('description')));
-        $this->linkRepository->markSynced($link, (string) $event['id'], $event['changeKey'] ?? null);
+
+        // create() returns the existing link if another request created it first; keep any work queued on it.
+        $this->linkRepository->adoptRemote($link, (string) $event['id'], $event['changeKey'] ?? null);
     }
 
     /**

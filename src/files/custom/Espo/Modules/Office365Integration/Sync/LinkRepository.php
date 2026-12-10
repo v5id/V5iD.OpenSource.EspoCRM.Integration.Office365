@@ -392,6 +392,31 @@ class LinkRepository
     }
 
     /**
+     * Follow a remote item that matched this link from the remote side (e.g. an event recreated in Outlook with the
+     * same iCalUId, or a contact matched by email address). With nothing queued this is a completed sync. With local
+     * work already queued (an edit or delete), only the remote ID is attached: the work stays queued and the next
+     * push applies it to that item, so the local change still wins.
+     *
+     * @return bool Whether the link is in sync with the remote item (nothing queued).
+     */
+    public function adoptRemote(Office365SyncLink $link, string $remoteId, ?string $changeKey): bool
+    {
+        if ($link->getPendingAction() === Office365SyncLink::ACTION_NONE) {
+            return $this->markSynced($link, $remoteId, $changeKey);
+        }
+
+        // Other fields set on the link (e.g. organizer flag) are stored; the queue attributes are not touched.
+        $link->clear('pendingAction');
+        $link->clear('localRevision');
+        $link->clear('errorCount');
+        $this->entityManager->saveEntity($link);
+
+        $this->attachRemote($link, $remoteId);
+
+        return false;
+    }
+
+    /**
      * Record the remote ID of an item whose create response was lost. Pending work stays queued, so the next push
      * updates the item with the current EspoCRM data.
      */

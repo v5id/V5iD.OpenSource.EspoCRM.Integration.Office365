@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.10 – 2026-12-10
+
+Fixes from the seventh code review of PR #1.
+
+- An Outlook item matched to an existing link from the Outlook side (an event recreated with the same iCalUId, or a
+  contact matched by email address) no longer clears an EspoCRM edit or delete queued on that link. The new remote ID
+  is attached and the queued work is applied to that item by the next push. This happened, for example, when an item
+  was deleted in Outlook while a CRM edit was queued and then came back. The same applies when a link created during
+  a pull turns out to have been created first by another request.
+
 ## 0.1.9 – 2026-12-10
 
 Fix from the sixth code review of PR #1.

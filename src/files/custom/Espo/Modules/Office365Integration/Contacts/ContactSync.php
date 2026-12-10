@@ -356,7 +356,8 @@ class ContactSync
             $existing = $this->linkRepository->findForTarget($account->getId(), 'Contact', $entity->getId());
 
             if ($existing) {
-                $this->linkRepository->markSynced($existing, $remoteId, $changeKey);
+                // A queued CRM change stays queued and is applied to this contact by the next push.
+                $this->linkRepository->adoptRemote($existing, $remoteId, $changeKey);
 
                 return;
             }
@@ -389,7 +390,8 @@ class ContactSync
             Office365SyncLink::ORIGIN_OFFICE365
         );
 
-        $this->linkRepository->markSynced($link, $remoteId, $changeKey);
+        // create() returns the existing link if another request created it first; keep any work queued on it.
+        $this->linkRepository->adoptRemote($link, $remoteId, $changeKey);
     }
 
     /**
