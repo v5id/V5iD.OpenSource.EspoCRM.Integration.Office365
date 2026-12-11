@@ -19,6 +19,10 @@ namespace Espo\Modules\Office365Integration\Mail;
  * - `archive`: any other Outlook folder (e.g. Archive, a folder outside the Inbox): out of the Inbox, still searchable;
  * - `trash`: Deleted Items or Junk Email, or no longer in the mailbox at all;
  * - `keep`: Sent Items, Drafts, Outbox: says nothing about where the email belongs.
+ *
+ * On a mail link, `mailPlacement` can also be `espo`: when the sync first saw the email it was already filed in EspoCRM
+ * (by the user or an EspoCRM email filter), archived or in Trash, so its place belongs to EspoCRM and the sync never
+ * moves it.
  */
 class FolderMap
 {
@@ -26,6 +30,8 @@ class FolderMap
     public const ARCHIVE = 'archive';
     public const TRASH = 'trash';
     public const KEEP = 'keep';
+    /** Recorded only: the email's place belongs to EspoCRM (see decide()). */
+    public const ESPO = 'espo';
     public const FOLDER_PREFIX = 'folder:';
 
     /** Well-known Outlook folders whose messages say nothing about placement. */
@@ -138,13 +144,14 @@ class FolderMap
      * EspoCRM wins: the sync moves an email only from the place where it last put it ($recorded). If the user moved it
      * in EspoCRM since ($current differs), it stays. The first time the sync sees an email (no $recorded), it is moved
      * only if it is in the EspoCRM Inbox, where an import puts it: an email already filed in EspoCRM (by the user, or by
-     * an EspoCRM email filter), archived or in Trash stays where it is.
+     * an EspoCRM email filter), archived or in Trash stays where it is, and keeps staying (ESPO is recorded, see
+     * decide()).
      *
      * @return ?string The placement to apply, or null to leave the email where it is.
      */
     public static function move(?string $recorded, string $current, string $target): ?string
     {
-        if ($target === self::KEEP || $target === $current) {
+        if ($recorded === self::ESPO || $target === self::KEEP || $target === $current) {
             return null;
         }
 
@@ -153,5 +160,34 @@ class FolderMap
         }
 
         return $recorded === $current ? $target : null;
+    }
+
+    /**
+     * What to do when Outlook reports where a message is: the placement to apply (or null), and the placement to record
+     * on the link for next time.
+     *
+     * Recorded is where the sync put the email (then it may move it again), or ESPO when the email's place belongs to
+     * EspoCRM: at first sight it was not in the Inbox. Recording its current folder instead would make the next report
+     * from Outlook (e.g. a read-state change) look like the sync's own placement and move it.
+     *
+     * @return array{?string, string} [placement to apply, placement to record]
+     */
+    public static function decide(?string $recorded, string $current, string $target): array
+    {
+        $move = self::move($recorded, $current, $target);
+
+        if ($move !== null) {
+            return [$move, $move];
+        }
+
+        if ($recorded !== null) {
+            // ESPO stays ESPO; a sync placement the user changed in EspoCRM stays recorded, so the sync resumes only if
+            // the user puts the email back there.
+            return [null, $recorded];
+        }
+
+        // First sight, not moved: in the Inbox the email is where an import puts it, so the sync may move it later;
+        // anywhere else EspoCRM placed it.
+        return [null, $current === self::INBOX ? self::INBOX : self::ESPO];
     }
 }

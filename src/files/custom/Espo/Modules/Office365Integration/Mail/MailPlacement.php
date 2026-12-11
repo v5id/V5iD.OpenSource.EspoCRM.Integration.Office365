@@ -39,7 +39,8 @@ use Throwable;
  * - once per account, emails in EspoCRM not tracked yet (imported by earlier versions), and emails left in the folder
  *   of an Outlook folder that is gone, are looked up the same way (reconcileStep()).
  * The place the sync last put an email is kept on its mail link; an email the user moved in EspoCRM since then stays
- * where they put it (FolderMap::move()).
+ * where they put it, and an email already filed in EspoCRM when the sync first saw it is marked as EspoCRM's
+ * (`espo`) and never moved (FolderMap::decide()).
  *
  * Read / unread (setting **Sync Read / Unread**) is kept the same both ways. The link holds the state both sides last
  * agreed on (`mailRead`: '1', '0', or null before the first sync); only a side that changed since is copied to the
@@ -489,14 +490,17 @@ class MailPlacement
         $recorded = $link?->get('mailPlacement');
         $recorded = is_string($recorded) && $recorded !== '' ? $recorded : null;
 
-        $move = $force ? ($target !== $current ? $target : null) : FolderMap::move($recorded, $current, $target);
+        if ($force) {
+            // Out of the folder of an Outlook folder that is gone: the sync owns the email from here.
+            $move = $target !== $current ? $target : null;
+            $record = $target;
+        } else {
+            [$move, $record] = FolderMap::decide($recorded, $current, $target);
+        }
 
         if ($move !== null) {
             $this->setPlacement($emailId, $account->getUserId(), $move);
         }
-
-        // What the sync is now responsible for: where it put the email, or (first sight) where it found it.
-        $record = $move ?? $recorded ?? $current;
 
         $link ??= $this->linkRepository->create(
             $account->getId(),

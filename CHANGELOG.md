@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.7 – 2026-12-10
+
+Fix from the review of 1.1.6 (PR #3).
+
+- An email already filed in EspoCRM (by the user or an EspoCRM email filter), archived or in Trash when the sync first
+  saw it was left in place that time, but its folder was recorded as the sync's own placement, so the next report from
+  Outlook (e.g. a read-state change) moved it. Such an email is now recorded as EspoCRM's (`mailPlacement` = `espo`)
+  and is never moved by the sync. Mail imported into the Inbox still follows Outlook on every report.
+- Mail links written by 1.1.2–1.1.6 for emails filed in EspoCRM before their first sync cannot be told apart from the
+  sync's own placements and are not changed.
+
 ## 1.1.6 – 2026-12-10
 
 Fixes from the review of PR #3.

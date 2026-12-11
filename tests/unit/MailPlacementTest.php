@@ -125,6 +125,74 @@ class MailPlacementTest extends TestCase
         $this->assertNull(FolderMap::move(null, FolderMap::TRASH, 'folder:E-CORPORATE'));
     }
 
+    /**
+     * Replay Outlook reports for one email as MailPlacement::place() does: each step applies decide() and carries its
+     * recorded placement and the email's resulting place into the next step.
+     *
+     * @param string[] $targets Placement Outlook reports at each sighting.
+     * @param array<int, string> $userMoves Step index => place the user moves the email to in EspoCRM before it.
+     * @return array{string, string} [place in EspoCRM, recorded placement] after the last step
+     */
+    private static function replay(string $current, array $targets, array $userMoves = []): array
+    {
+        $recorded = null;
+
+        foreach ($targets as $i => $target) {
+            $current = $userMoves[$i] ?? $current;
+            [$move, $recorded] = FolderMap::decide($recorded, $current, $target);
+            $current = $move ?? $current;
+        }
+
+        return [$current, (string) $recorded];
+    }
+
+    public function testExistingEspoFilingSurvivesRepeatedSightings(): void
+    {
+        // PR #3 review: first sight keeps an EspoCRM filter's folder; a later report (e.g. a read-state change) must
+        // not move it to the Outlook folder.
+        $this->assertSame(
+            ['folder:CRM-FILTER', FolderMap::ESPO],
+            self::replay('folder:CRM-FILTER', ['folder:OUTLOOK', 'folder:OUTLOOK', 'folder:OUTLOOK'])
+        );
+
+        // Nor when Outlook later deletes it or moves it to another folder.
+        $this->assertSame(
+            ['folder:CRM-FILTER', FolderMap::ESPO],
+            self::replay('folder:CRM-FILTER', ['folder:OUTLOOK', FolderMap::TRASH, FolderMap::ARCHIVE, FolderMap::INBOX])
+        );
+
+        // An email the user had trashed or archived in EspoCRM stays there too.
+        $this->assertSame([FolderMap::TRASH, FolderMap::ESPO], self::replay(FolderMap::TRASH, [FolderMap::TRASH, FolderMap::INBOX]));
+        $this->assertSame([FolderMap::ARCHIVE, FolderMap::ESPO], self::replay(FolderMap::ARCHIVE, ['folder:E-ACME', FolderMap::INBOX]));
+
+        // Still EspoCRM's after the user moves it to the Inbox themselves.
+        $this->assertSame(
+            [FolderMap::INBOX, FolderMap::ESPO],
+            self::replay('folder:CRM-FILTER', ['folder:OUTLOOK', 'folder:OUTLOOK'], [1 => FolderMap::INBOX])
+        );
+    }
+
+    public function testInboxMailFollowsOutlookOnEverySighting(): void
+    {
+        // Imported into the Inbox: the sync owns it and follows every move in Outlook.
+        $this->assertSame(['folder:E-ACME', 'folder:E-ACME'], self::replay(FolderMap::INBOX, [FolderMap::INBOX, 'folder:E-ACME']));
+        $this->assertSame(
+            [FolderMap::INBOX, FolderMap::INBOX],
+            self::replay(FolderMap::INBOX, ['folder:E-ACME', FolderMap::TRASH, FolderMap::INBOX])
+        );
+        // Sent Items says nothing: the Inbox email stays sync-controlled.
+        $this->assertSame([FolderMap::TRASH, FolderMap::TRASH], self::replay(FolderMap::INBOX, [FolderMap::KEEP, FolderMap::TRASH]));
+    }
+
+    public function testAUserMoveOfSyncPlacedMailIsKept(): void
+    {
+        // The sync filed it; the user moved it in EspoCRM; later Outlook reports leave it alone.
+        $this->assertSame(
+            ['folder:MINE', 'folder:E-ACME'],
+            self::replay(FolderMap::INBOX, ['folder:E-ACME', FolderMap::TRASH, FolderMap::ARCHIVE], [1 => 'folder:MINE'])
+        );
+    }
+
     public function testKeepAndSamePlaceDoNothing(): void
     {
         $this->assertNull(FolderMap::move(FolderMap::INBOX, FolderMap::INBOX, FolderMap::KEEP));
