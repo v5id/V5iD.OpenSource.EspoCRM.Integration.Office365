@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: Git ref (tag, branch or SHA) to test. Empty means the commit that triggered the caller.
+        description: Commit SHA (or fully qualified ref) to test. Empty means the commit that triggered the caller.
         type: string
         default: ''
 

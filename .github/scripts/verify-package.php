@@ -55,7 +55,15 @@ if ($manifestJson === false) {
     $errors[] = 'manifest.json is missing from the package root.';
 } else {
     try {
-        $manifest = json_decode($manifestJson, true, 16, JSON_THROW_ON_ERROR);
+        $decoded = json_decode($manifestJson, true, 16, JSON_THROW_ON_ERROR);
+
+        // Valid JSON can still be null, a scalar or a list; only an object has the fields checked below.
+        // (An empty object decodes to [], which array_is_list() also rejects: it has none of the fields anyway.)
+        if (is_array($decoded) && !array_is_list($decoded)) {
+            $manifest = $decoded;
+        } else {
+            $errors[] = 'manifest.json must be a JSON object, got ' . get_debug_type($decoded) . '.';
+        }
     } catch (JsonException $e) {
         $errors[] = 'manifest.json is not valid JSON: ' . $e->getMessage();
     }
