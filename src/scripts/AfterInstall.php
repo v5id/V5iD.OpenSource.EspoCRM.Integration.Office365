@@ -115,6 +115,9 @@ class AfterInstall
             'office365MailMirrorFolders' => $config->get('office365MailSyncDeletions') ?? true,
             'office365ContactFolderName' => 'EspoCRM',
             'office365SsoTenantRestriction' => true,
+            // EspoCRM core: how many email folders a user's folder list shows (default 100). Mirrored Outlook Inbox
+            // subfolders count against it (up to 200, see MailFolders). Only set when the administrator has not.
+            'emailFolderMaxCount' => 250,
         ];
 
         $changed = false;

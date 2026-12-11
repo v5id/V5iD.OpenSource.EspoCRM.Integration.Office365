@@ -138,6 +138,25 @@ class MailPlacementTest extends TestCase
         $this->assertSame(64, mb_strlen(MailFolders::folderName([str_repeat('x', 100)])));
     }
 
+    public function testSubfolderIsPolledOnlyWhenItMayHaveChanged(): void
+    {
+        $now = 10_000_000;
+        $done = ['deltaLink' => 'https://graph/delta?token'];
+        $polled = ['sig' => '9/1', 'polledSig' => '9/1', 'polledAt' => $now - 60];
+
+        // Never read, or a round in progress.
+        $this->assertSame(true, MailFolders::due($polled, [], $now));
+        $this->assertSame(true, MailFolders::due($polled, $done + ['nextLink' => 'https://graph/next'], $now));
+        // Read, and the counts have not changed since.
+        $this->assertSame(false, MailFolders::due($polled, $done, $now));
+        // A message arrived, left, or was read.
+        $this->assertSame(true, MailFolders::due(['sig' => '10/1'] + $polled, $done, $now));
+        // Counts unknown.
+        $this->assertSame(true, MailFolders::due(['sig' => null] + $polled, $done, $now));
+        // Unchanged, but not read for 30 minutes (a move in and a move out leave the counts as they were).
+        $this->assertSame(true, MailFolders::due(['polledAt' => $now - 1800] + $polled, $done, $now));
+    }
+
     public function testODataStringAndMessageId(): void
     {
         $this->assertSame("'<o''brien@example.com>'", MailPlacement::odataString("<o'brien@example.com>"));

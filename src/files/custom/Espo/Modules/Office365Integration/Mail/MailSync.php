@@ -56,6 +56,12 @@ class MailSync
     private const RECONCILE_PER_RUN = 100;
 
     /**
+     * Time for the mail part of a run. EspoCRM runs jobs one after another and marks a job that waited more than a
+     * minute as failed, so a run stops here and the next one continues (cursors are saved after every page).
+     */
+    private const MAX_SECONDS = 30;
+
+    /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
      * receivedDateTime $filter, for which Graph returns at most 5,000 messages in total, so they are rebuilt once.
      */
@@ -85,33 +91,36 @@ class MailSync
     {
         // The budget limits work (messages examined), not only imports.
         $budget = $this->config->getMaxMessagesPerRun();
+        $deadline = time() + self::MAX_SECONDS;
         $imported = 0;
         $mirror = $this->config->isMailFolderMirrorEnabled();
         $folders = $this->config->getMailFolders();
 
         $map = $this->folders->refresh($account, $client, $mirror && in_array('inbox', $folders, true));
 
-        // [cursor key, Graph folder, kind, placement of its messages]
+        // [cursor key, Graph folder, kind, placement of its messages]. Deleted Items and Junk Email come before the
+        // subfolders: a move is resolved by looking up every copy, so the order does not change the result.
         $plan = [];
 
         foreach ($folders as $folder) {
             $plan[] = ['mail.' . $folder, $folder, self::KIND_IMPORT, $folder === 'inbox' ? FolderMap::INBOX : FolderMap::KEEP];
         }
 
-        foreach ($map->getSubfolders() as $graphId => $espoFolderId) {
-            $plan[] = [MailFolders::cursorKey($graphId), $graphId, self::KIND_IMPORT, FolderMap::FOLDER_PREFIX . $espoFolderId];
-        }
-
-        // Last, so imports come first when the budget is short, and a message moved back out of Deleted Items is seen
-        // in its folder first.
         if ($mirror) {
             foreach (self::WATCHED as $folder) {
                 $plan[] = ['mail.' . $folder, $folder, self::KIND_WATCH, FolderMap::TRASH];
             }
         }
 
+        foreach ($map->getSubfolders() as $graphId => $espoFolderId) {
+            // Unchanged folders are skipped (their item counts come with the folder list).
+            if ($this->folders->isDue($account, $graphId)) {
+                $plan[] = [MailFolders::cursorKey($graphId), $graphId, self::KIND_IMPORT, FolderMap::FOLDER_PREFIX . $espoFolderId];
+            }
+        }
+
         foreach ($plan as [$key, $folder, $kind, $target]) {
-            if ($budget <= 0) {
+            if ($budget <= 0 || time() >= $deadline) {
                 break;
             }
 
@@ -119,13 +128,20 @@ class MailSync
                 $target = FolderMap::KEEP;
             }
 
-            [$work, $count] = $this->pullFolder($account, $client, $map, $key, $folder, $kind, $target, $budget, $lease);
+            [$work, $count, $completed] = $this->pullFolder(
+                $account, $client, $map, $key, $folder, $kind, $target, $budget, $lease, $deadline
+            );
 
             $budget -= $work;
             $imported += $count;
+
+            if ($completed && str_starts_with($key, 'mail.folder.')) {
+                $this->folders->markPolled($account, $folder);
+                $this->entityManager->saveEntity($account);
+            }
         }
 
-        if ($mirror && $budget > 0) {
+        if ($mirror && $budget > 0 && time() < $deadline) {
             $lease?->renew();
 
             $since = $account->getSyncState('mail.inbox')['since'] ?? $this->getInitialSince($account);
@@ -143,7 +159,7 @@ class MailSync
     }
 
     /**
-     * @return array{int, int} [messages examined, messages imported]
+     * @return array{int, int, bool} [messages examined, messages imported, whether a round was completed]
      */
     private function pullFolder(
         Office365Account $account,
@@ -155,6 +171,7 @@ class MailSync
         string $target,
         int $budget,
         ?Lease $lease,
+        int $deadline = PHP_INT_MAX,
     ): array {
         $state = $account->getSyncState($key);
 
@@ -188,8 +205,9 @@ class MailSync
         $work = 0;
         $skipped = 0;
         $imported = 0;
+        $completed = false;
 
-        while ($work < $budget && $skipped < self::MAX_SKIPPED_PER_RUN) {
+        while ($work < $budget && $skipped < self::MAX_SKIPPED_PER_RUN && time() < $deadline) {
             $lease?->renew();
 
             // Never take a page larger than the remaining budget, so a page is always finished before stopping.
@@ -209,7 +227,7 @@ class MailSync
                     ]));
                     $this->entityManager->saveEntity($account);
 
-                    return [$work, $imported];
+                    return [$work, $imported, $completed];
                 }
 
                 if ($e->isNotFound() && str_starts_with($key, 'mail.folder.')) {
@@ -217,7 +235,7 @@ class MailSync
                     $account->setSyncState($key, null);
                     $this->entityManager->saveEntity($account);
 
-                    return [$work, $imported];
+                    return [$work, $imported, $completed];
                 }
 
                 throw $e;
@@ -294,6 +312,7 @@ class MailSync
             if (!empty($page['@odata.deltaLink'])) {
                 unset($state['nextLink']);
                 $state['deltaLink'] = (string) $page['@odata.deltaLink'];
+                $completed = true;
 
                 // The round is complete: everything received up to the newest message seen has been processed.
                 $state['completedWatermark'] = $newest;
@@ -305,7 +324,7 @@ class MailSync
             break;
         }
 
-        return [$work, $imported];
+        return [$work, $imported, $completed];
     }
 
     private function logMismatch(Office365Account $account, string $id): void

@@ -23,7 +23,9 @@ use Espo\ORM\EntityManager;
  *
  * Kept in the account's sync state under `mail.folders`:
  * - `wellKnown`: Graph IDs of inbox, sentitems, drafts, outbox, deleteditems, junkemail (they never change);
- * - `sub`: Graph ID of each Inbox subfolder => ['espo' => EmailFolder ID, 'name' => name in EspoCRM].
+ * - `sub`: Graph ID of each Inbox subfolder => ['espo' => EmailFolder ID, 'name' => name in EspoCRM, 'sig' => item counts
+ *   now, 'polledSig' / 'polledAt' => counts and time of the last complete poll]. A subfolder is polled only when its
+ *   counts changed, its round is unfinished, or every FULL_POLL_SECONDS (isDue()).
  * EspoCRM folders are flat, so a nested folder is named by its path under the Inbox ("Clients / Acme"). A folder
  * renamed in Outlook is renamed in EspoCRM. A folder removed in Outlook loses its cursor; its EspoCRM folder is removed
  * once it holds no email (its messages moved in Outlook, and the sync moves them in EspoCRM).
@@ -34,8 +36,11 @@ class MailFolders
 
     private const WELL_KNOWN = ['inbox', 'sentitems', 'drafts', 'outbox', 'deleteditems', 'junkemail'];
 
-    /** EspoCRM lists at most 100 folders per user (emailFolderMaxCount). */
-    private const MAX_FOLDERS = 90;
+    /** EspoCRM lists at most `emailFolderMaxCount` folders per user (set to 250 on install, see AfterInstall). */
+    private const MAX_FOLDERS = 200;
+
+    /** An unchanged subfolder is still polled this often (a move in and a move out leave its counts unchanged). */
+    private const FULL_POLL_SECONDS = 1800;
     private const MAX_DEPTH = 5;
     private const NAME_MAX_LENGTH = 64;
 
@@ -112,6 +117,52 @@ class MailFolders
     }
 
     /**
+     * Whether an Inbox subfolder's messages need to be read this run.
+     */
+    public function isDue(Office365Account $account, string $graphFolderId): bool
+    {
+        $item = $account->getSyncState(self::STATE_KEY)['sub'][$graphFolderId] ?? null;
+        $cursor = $account->getSyncState(self::cursorKey($graphFolderId));
+
+        return self::due(is_array($item) ? $item : [], $cursor, time());
+    }
+
+    /**
+     * @param array<string, mixed> $item The folder's entry in `sub`.
+     * @param array<string, mixed> $cursor The folder's delta state.
+     */
+    public static function due(array $item, array $cursor, int $now): bool
+    {
+        if (empty($cursor['deltaLink']) || !empty($cursor['nextLink'])) {
+            // Never read, or a round in progress.
+            return true;
+        }
+
+        if (($item['sig'] ?? null) === null || ($item['polledSig'] ?? null) !== $item['sig']) {
+            return true;
+        }
+
+        return $now - (int) ($item['polledAt'] ?? 0) >= self::FULL_POLL_SECONDS;
+    }
+
+    /**
+     * A subfolder's round completed: remember the counts it was read at.
+     */
+    public function markPolled(Office365Account $account, string $graphFolderId): void
+    {
+        $state = $account->getSyncState(self::STATE_KEY);
+
+        if (!isset($state['sub'][$graphFolderId])) {
+            return;
+        }
+
+        $state['sub'][$graphFolderId]['polledSig'] = $state['sub'][$graphFolderId]['sig'] ?? null;
+        $state['sub'][$graphFolderId]['polledAt'] = time();
+
+        $account->setSyncState(self::STATE_KEY, $state);
+    }
+
+    /**
      * The sync state key of an Inbox subfolder's delta cursor.
      */
     public static function cursorKey(string $graphFolderId): string
@@ -135,7 +186,8 @@ class MailFolders
     }
 
     /**
-     * @return array<string, string> Graph folder ID => EspoCRM folder name, in Outlook's order, parents first.
+     * @return array<string, array{name: string, sig: string}> Graph folder ID => EspoCRM folder name and item counts,
+     *   in Outlook's order, parents first.
      * @throws AuthException
      * @throws GraphException
      */
@@ -148,7 +200,7 @@ class MailFolders
             [$parentId, $path] = array_shift($queue);
 
             $url = '/me/mailFolders/' . rawurlencode($parentId) . '/childFolders';
-            $query = ['$select' => 'id,displayName,childFolderCount', '$top' => '100'];
+            $query = ['$select' => 'id,displayName,childFolderCount,totalItemCount,unreadItemCount', '$top' => '100'];
 
             while ($url && count($result) < self::MAX_FOLDERS) {
                 $page = $client->get($url, $query);
@@ -160,7 +212,10 @@ class MailFolders
                     }
 
                     $folderPath = [...$path, (string) ($folder['displayName'] ?? '')];
-                    $result[(string) $folder['id']] = self::folderName($folderPath);
+                    $result[(string) $folder['id']] = [
+                        'name' => self::folderName($folderPath),
+                        'sig' => ($folder['totalItemCount'] ?? '?') . '/' . ($folder['unreadItemCount'] ?? '?'),
+                    ];
 
                     if (($folder['childFolderCount'] ?? 0) > 0 && count($folderPath) < self::MAX_DEPTH) {
                         $queue[] = [(string) $folder['id'], $folderPath];
@@ -176,7 +231,7 @@ class MailFolders
 
     /**
      * @param array<string, array<string, mixed>> $sub Current state.
-     * @param array<string, string> $found Graph folder ID => name.
+     * @param array<string, array{name: string, sig: string}> $found
      * @return array<string, array<string, mixed>>
      */
     private function apply(Office365Account $account, array $sub, array $found): array
@@ -184,7 +239,7 @@ class MailFolders
         $userId = $account->getUserId();
         $result = [];
 
-        foreach ($found as $graphId => $name) {
+        foreach ($found as $graphId => ['name' => $name, 'sig' => $sig]) {
             $folder = null;
             $espoId = $sub[$graphId]['espo'] ?? null;
 
@@ -209,7 +264,13 @@ class MailFolders
                 $this->entityManager->saveEntity($folder);
             }
 
-            $result[$graphId] = ['espo' => $folder->getId(), 'name' => $name];
+            $result[$graphId] = array_filter([
+                'espo' => $folder->getId(),
+                'name' => $name,
+                'sig' => $sig,
+                'polledSig' => $sub[$graphId]['polledSig'] ?? null,
+                'polledAt' => $sub[$graphId]['polledAt'] ?? null,
+            ], fn ($v) => $v !== null);
         }
 
         // Folders no longer in Outlook (deleted, or moved out of the Inbox).

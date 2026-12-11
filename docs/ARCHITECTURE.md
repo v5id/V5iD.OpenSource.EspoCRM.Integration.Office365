@@ -121,9 +121,14 @@ name that Graph documents.
   | Any other folder (Archive, folders outside the Inbox) | Archive |
   | Sent Items, Drafts, Outbox | Unchanged |
 
-  - Each run lists the Inbox subfolders (up to 90, 5 levels) and creates, renames or (once empty) removes the matching
-    EspoCRM folders; mapping in sync state `mail.folders`. Each subfolder has its own delta cursor
-    (`mail.folder.<Graph ID>`), so mail filed there by Outlook rules is imported too.
+  - Each run lists the Inbox subfolders (up to 200, 5 levels, with their item counts) and creates, renames or (once
+    empty) removes the matching EspoCRM folders; mapping in sync state `mail.folders`. Each subfolder has its own delta
+    cursor (`mail.folder.<Graph ID>`), so mail filed there by Outlook rules is imported too. A subfolder is read only
+    when its counts changed since its last complete round, or every 30 minutes. The mail part of a run stops after 30
+    seconds (EspoCRM marks jobs that wait over a minute as failed); cursors are saved after every page.
+  - The Email list's folder panel shows the user's folders as a collapsible tree
+    (`client/.../views/email-folder/list-side.js`, via `clientDefs/Email.json` → `views/email/list.js`): "A / B" is shown
+    under "A". Expanded folders are kept in the browser's localStorage.
   - Each imported or recognized message gets an `Office365SyncLink` (`resource` = `mail`, target = the Email, `remoteId`
     = the Graph ID of the user's copy, `mailPlacement` = where the sync last put the email).
   - Deleted Items and Junk Email have delta cursors of their own (same cut-off). A message seen there, a linked message

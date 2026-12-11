@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.3 – 2026-12-10
+
+- Email folder panel: the user's folders are shown as a tree that collapses and expands like Outlook's. A folder named
+  "Parent / Child" (how mirrored Outlook subfolders are named) is shown under "Parent" with the label "Child". Folders
+  are collapsed by default, the folder being viewed is always visible, what a user expands is remembered in their
+  browser, and a collapsed folder shows the unread count of everything inside it. A long folder list no longer runs
+  past the bottom of the page. EspoCRM's Email list view is extended for this (`clientDefs/Email.json`); selecting
+  folders, unread counts and dragging emails onto folders are EspoCRM's own.
+- Mail runs are shorter. With many Inbox subfolders a run took over a minute; EspoCRM runs jobs one after another and
+  marks a job that waits more than a minute as failed, so other jobs (also EspoCRM's own) failed. Now a subfolder is
+  read only when its item counts changed (they come with the folder list) or every 30 minutes, and the mail part of a
+  run stops after 30 seconds; the next run continues.
+- Up to 200 Inbox subfolders are mirrored (was 90). On install, EspoCRM's `emailFolderMaxCount` (how many folders the
+  panel lists, default 100) is set to 250 unless the administrator has set it.
+
 ## 1.1.2 – 2026-12-10
 
 Mail now follows Outlook: emails deleted, junked, moved or filed in Outlook stayed in the EspoCRM Inbox.
