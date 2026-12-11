@@ -1,0 +1,98 @@
+name: Release
+
+# When a GitHub release is published (a new one, or a draft that you publish), this workflow:
+#   1. runs the full test suite (tests.yml),
+#   2. checks that the release tag matches the version in src/manifest.json,
+#   3. builds the installable EspoCRM extension zip with build.php,
+#   4. attaches the zip and its SHA-256 checksum to the release.
+#
+# Users then download office365-integration-<version>.zip from the release page and upload it in
+# EspoCRM under Administration > Extensions.
+#
+# If the tests or the version check fail, nothing is attached: fix the problem, then re-run the workflow from the
+# Actions tab (re-running uploads with --clobber, so it is safe to repeat).
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
+  publish:
+    name: Build and attach package
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # needed to upload release assets
+
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: zip
+          coverage: none
+
+      - name: Check tag against manifest version
+        id: version
+        run: |
+          manifest_version=$(php -r 'echo json_decode(file_get_contents("src/manifest.json"), true, 16, JSON_THROW_ON_ERROR)["version"];')
+          tag_version="${TAG#v}"
+
+          if [ "$tag_version" != "$manifest_version" ]; then
+            echo "::error title=Version mismatch::Release tag '$TAG' does not match version '$manifest_version' in src/manifest.json. Bump the manifest (and CHANGELOG.md), or tag the release v$manifest_version."
+            exit 1
+          fi
+
+          echo "version=$manifest_version" >> "$GITHUB_OUTPUT"
+          echo "Releasing version $manifest_version"
+
+      - name: Build extension zip
+        run: php build.php
+
+      - name: Verify package layout
+        run: php .github/scripts/verify-package.php "build/office365-integration-${{ steps.version.outputs.version }}.zip" "${{ steps.version.outputs.version }}"
+
+      - name: Write checksum
+        working-directory: build
+        run: sha256sum "office365-integration-${{ steps.version.outputs.version }}.zip" > "office365-integration-${{ steps.version.outputs.version }}.zip.sha256"
+
+      - name: Attach package to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$TAG" \
+            "build/office365-integration-${{ steps.version.outputs.version }}.zip" \
+            "build/office365-integration-${{ steps.version.outputs.version }}.zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+      - name: Summary
+        run: |
+          {
+            echo "### Released office365-integration ${{ steps.version.outputs.version }}"
+            echo
+            echo "Attached to [$TAG](${{ github.event.release.html_url }}):"
+            echo
+            echo '```'
+            cat "build/office365-integration-${{ steps.version.outputs.version }}.zip.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

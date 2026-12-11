@@ -18,7 +18,10 @@ a warning.
 
 ## Install
 
-1. Build the package with `php build.php` (or download a release). This creates `build/office365-integration-<version>.zip`.
+1. Download `office365-integration-<version>.zip` from the
+   [latest release](https://github.com/v5id/V5iD.OpenSource.EspoCRM.Integration.Office365/releases/latest)
+   (under **Assets**; do not use GitHub's "Source code" archives, they are not installable). To build it yourself,
+   run `php build.php`, which creates `build/office365-integration-<version>.zip`.
 2. In EspoCRM go to **Administration > Extensions**, upload the zip and click **Install**.
 3. Create the Entra ID app registration: see [docs/ENTRA_SETUP.md](docs/ENTRA_SETUP.md). The redirect URIs to register
    are shown on the setup page.
@@ -95,6 +98,18 @@ composer install && vendor/bin/phpunit              # unit tests
 ESPOCRM_DIR=/path/to/espocrm phpunit                # or run with an EspoCRM install's vendor (Guzzle, Symfony Mime)
 php build.php                                       # build the extension package
 ```
+
+### Releasing
+
+1. Bump `version` in `src/manifest.json` and add the entry to `CHANGELOG.md`; merge to `main`.
+2. On GitHub, create a release with the tag `v<version>` (e.g. `v0.1.21`; `0.1.21` also works) and publish it.
+3. The [Release workflow](.github/workflows/release.yml) runs the unit tests on PHP 8.3 and 8.4, checks that the tag
+   matches the manifest version, builds the package and attaches `office365-integration-<version>.zip` and its
+   `.sha256` checksum to the release. If a check fails, nothing is attached: fix it, then re-run the workflow from
+   the Actions tab.
+
+Every push to `main` and every pull request runs the same tests and builds a test package, downloadable from the
+workflow run's **Artifacts** for 14 days.
 
 Source layout: `src/manifest.json`, `src/files/` (copied over the EspoCRM root on install) and `src/scripts/` (install
 hooks). The PHP module is in `src/files/custom/Espo/Modules/Office365Integration`, the client code in

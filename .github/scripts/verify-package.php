@@ -1,0 +1,113 @@
+<?php
+/*
+ * Checks that a built package has the layout EspoCRM's extension installer expects, before it is published.
+ *
+ *   php .github/scripts/verify-package.php <zip> [expected-version]
+ *
+ * Exits non-zero, with one line per problem, if anything is wrong.
+ */
+
+declare(strict_types=1);
+
+$paths = glob($argv[1] ?? '') ?: [];
+$expectedVersion = $argv[2] ?? null;
+
+if (count($paths) !== 1) {
+    fwrite(STDERR, "Usage: php verify-package.php <zip> [expected-version] (the path must match exactly one file)\n");
+    exit(2);
+}
+
+$path = $paths[0];
+$zip = new ZipArchive();
+
+if ($zip->open($path, ZipArchive::RDONLY) !== true) {
+    fwrite(STDERR, "Cannot open $path as a zip archive.\n");
+    exit(1);
+}
+
+$errors = [];
+$names = [];
+
+for ($i = 0; $i < $zip->numFiles; $i++) {
+    $names[] = (string) $zip->getNameIndex($i);
+}
+
+// Every entry must sit under one of the three roots the installer knows, with forward slashes and no traversal.
+foreach ($names as $name) {
+    if (str_contains($name, '\\')) {
+        $errors[] = "Entry uses a backslash: $name";
+    }
+
+    if (str_starts_with($name, '/') || preg_match('#(^|/)\.\.(/|$)#', $name)) {
+        $errors[] = "Entry escapes the package root: $name";
+    }
+
+    if ($name !== 'manifest.json' && !str_starts_with($name, 'files/') && !str_starts_with($name, 'scripts/')) {
+        $errors[] = "Unexpected entry outside manifest.json, files/ and scripts/: $name";
+    }
+}
+
+// manifest.json at the root, with the fields EspoCRM reads.
+$manifestJson = $zip->getFromName('manifest.json');
+$manifest = null;
+
+if ($manifestJson === false) {
+    $errors[] = 'manifest.json is missing from the package root.';
+} else {
+    try {
+        $manifest = json_decode($manifestJson, true, 16, JSON_THROW_ON_ERROR);
+    } catch (JsonException $e) {
+        $errors[] = 'manifest.json is not valid JSON: ' . $e->getMessage();
+    }
+}
+
+if (is_array($manifest)) {
+    foreach (['name', 'module', 'version', 'acceptableVersions', 'releaseDate', 'author'] as $key) {
+        if (empty($manifest[$key])) {
+            $errors[] = "manifest.json has no '$key'.";
+        }
+    }
+
+    $version = (string) ($manifest['version'] ?? '');
+
+    if ($expectedVersion !== null && $version !== $expectedVersion) {
+        $errors[] = "manifest.json version is '$version', expected '$expectedVersion'.";
+    }
+
+    if ($version !== '' && basename($path) !== "office365-integration-$version.zip") {
+        $errors[] = "File name " . basename($path) . " does not match manifest version '$version'.";
+    }
+
+    $module = (string) ($manifest['module'] ?? '');
+
+    $required = [
+        "files/custom/Espo/Modules/$module/Resources/module.json",
+        "files/custom/Espo/Modules/$module/Binding.php",
+        'scripts/AfterInstall.php',
+        'scripts/BeforeUninstall.php',
+    ];
+
+    foreach ($required as $file) {
+        if (!in_array($file, $names, true)) {
+            $errors[] = "Required file is missing: $file";
+        }
+    }
+}
+
+$zip->close();
+
+if ($errors) {
+    foreach ($errors as $error) {
+        echo "::error title=Package check::$error\n";
+    }
+
+    exit(1);
+}
+
+printf(
+    "%s OK: %d entries, version %s, module %s.\n",
+    basename($path),
+    count($names),
+    $manifest['version'],
+    $manifest['module']
+);
