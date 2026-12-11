@@ -30,6 +30,12 @@
         "office365MaxMessagesPerRun": {
             "level": "admin"
         },
+        "office365MailMirrorFolders": {
+            "level": "admin"
+        },
+        "office365MailSyncReadState": {
+            "level": "admin"
+        },
         "office365ContactFolderName": {
             "level": "admin"
         },

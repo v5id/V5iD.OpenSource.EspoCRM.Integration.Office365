@@ -32,7 +32,10 @@ use Throwable;
  * (newest received time of a completed page). When Graph invalidates the cursor, a new round starts from the
  * watermark rather than from "today minus N days", so mail received during a long pause is not skipped.
  *
- * Deletions in Outlook are not propagated: EspoCRM keeps its archived copy.
+ * With **Mirror Outlook Folders** on (the default), the Inbox subfolders are synchronized too (each into an EspoCRM
+ * folder, see MailFolders), and every email is kept where the user has it in Outlook (see MailPlacement): Deleted Items
+ * and Junk Email are watched with deltas of their own, and messages leaving a synchronized folder (`@removed`) are
+ * looked up.
  */
 class MailSync
 {
@@ -41,13 +44,33 @@ class MailSync
     /** Re-read this much before the watermark when rebuilding a cursor; duplicates are recognized by Message-ID. */
     private const WATERMARK_OVERLAP_HOURS = 24;
 
-    private const SELECT = 'id,internetMessageId,isDraft,receivedDateTime,sentDateTime,subject,from';
+    private const SELECT = 'id,internetMessageId,isDraft,isRead,receivedDateTime,sentDateTime,subject,from';
+
+    /** Folders watched for deletions; never imported. */
+    private const WATCHED = ['deleteditems', 'junkemail'];
+
+    private const KIND_IMPORT = 'import';
+    private const KIND_WATCH = 'watch';
+
+    /** Emails looked up per run by the one-time pass over untracked emails (one Graph request each). */
+    private const RECONCILE_PER_RUN = 100;
+
+    /**
+     * Time for the mail part of a run. EspoCRM runs jobs one after another and marks a job that waited more than a
+     * minute as failed, so a run stops here and the next one continues (cursors are saved after every page).
+     */
+    private const MAX_SECONDS = 30;
 
     /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
      * receivedDateTime $filter, for which Graph returns at most 5,000 messages in total, so they are rebuilt once.
+     * 3: `isRead` is selected; older cursors are rebuilt once so the read state of mail already imported is read
+     * (metadata only: known messages are not downloaded again).
      */
-    private const STATE_VERSION = 2;
+    private const STATE_VERSION = 3;
+
+    /** Read / unread changes made in EspoCRM sent to Outlook per run (one request each). */
+    private const READ_PUSH_PER_RUN = 50;
 
     /**
      * Messages older than the cut-off cost only their metadata (no download, no import); they do not count against
@@ -58,6 +81,8 @@ class MailSync
     public function __construct(
         private EntityManager $entityManager,
         private MailImporter $importer,
+        private MailFolders $folders,
+        private MailPlacement $placement,
         private Office365Config $config,
         private Log $log,
     ) {}
@@ -71,38 +96,102 @@ class MailSync
     {
         // The budget limits work (messages examined), not only imports.
         $budget = $this->config->getMaxMessagesPerRun();
+        $deadline = time() + self::MAX_SECONDS;
         $imported = 0;
+        $mirror = $this->config->isMailFolderMirrorEnabled();
+        $folders = $this->config->getMailFolders();
 
-        foreach ($this->config->getMailFolders() as $folder) {
-            if ($budget <= 0) {
+        $map = $this->folders->refresh($account, $client, $mirror && in_array('inbox', $folders, true));
+
+        // [cursor key, Graph folder, kind, placement of its messages]. Deleted Items and Junk Email come before the
+        // subfolders: a move is resolved by looking up every copy, so the order does not change the result.
+        $plan = [];
+
+        foreach ($folders as $folder) {
+            $plan[] = ['mail.' . $folder, $folder, self::KIND_IMPORT, $folder === 'inbox' ? FolderMap::INBOX : FolderMap::KEEP];
+        }
+
+        if ($mirror) {
+            foreach (self::WATCHED as $folder) {
+                $plan[] = ['mail.' . $folder, $folder, self::KIND_WATCH, FolderMap::TRASH];
+            }
+        }
+
+        foreach ($map->getSubfolders() as $graphId => $espoFolderId) {
+            // Unchanged folders are skipped (their item counts come with the folder list).
+            if ($this->folders->isDue($account, $graphId)) {
+                $plan[] = [MailFolders::cursorKey($graphId), $graphId, self::KIND_IMPORT, FolderMap::FOLDER_PREFIX . $espoFolderId];
+            }
+        }
+
+        foreach ($plan as [$key, $folder, $kind, $target]) {
+            if ($budget <= 0 || time() >= $deadline) {
                 break;
             }
 
-            [$work, $count] = $this->pullFolder($account, $client, $folder, $budget, $lease);
+            if (!$mirror) {
+                $target = FolderMap::KEEP;
+            }
+
+            [$work, $count, $completed] = $this->pullFolder(
+                $account, $client, $map, $key, $folder, $kind, $target, $budget, $lease, $deadline
+            );
 
             $budget -= $work;
             $imported += $count;
+
+            if ($completed && str_starts_with($key, 'mail.folder.')) {
+                $this->folders->markPolled($account, $folder);
+                $this->entityManager->saveEntity($account);
+            }
+        }
+
+        // EspoCRM's read / unread changes, after Outlook's were taken in above.
+        if ($this->config->isMailReadStateSyncEnabled() && time() < $deadline) {
+            $lease?->renew();
+
+            $this->placement->pushReadState($account, $client, self::READ_PUSH_PER_RUN, $deadline, $lease);
+        }
+
+        if ($mirror && $budget > 0 && time() < $deadline) {
+            $lease?->renew();
+
+            $since = $account->getSyncState('mail.inbox')['since'] ?? $this->getInitialSince($account);
+
+            $this->placement->reconcileStep(
+                $account,
+                $client,
+                $map,
+                (string) $since,
+                min($budget, self::RECONCILE_PER_RUN),
+                $deadline,
+                $lease
+            );
         }
 
         return $imported;
     }
 
     /**
-     * @return array{int, int} [messages examined, messages imported]
+     * @return array{int, int, bool} [messages examined, messages imported, whether a round was completed]
      */
     private function pullFolder(
         Office365Account $account,
         GraphClient $client,
+        FolderMap $map,
+        string $key,
         string $folder,
+        string $kind,
+        string $target,
         int $budget,
         ?Lease $lease,
+        int $deadline = PHP_INT_MAX,
     ): array {
-        $key = 'mail.' . $folder;
         $state = $account->getSyncState($key);
 
         if ($state && ($state['v'] ?? 1) < self::STATE_VERSION) {
-            // A filtered cursor from an earlier version may have stopped at Graph's 5,000-message limit: walk the
-            // folder again from the original cut-off. Messages already imported are recognized by Message-ID.
+            // An older cursor (see STATE_VERSION): walk the folder again from the original cut-off. Messages already
+            // imported are recognized by Message-ID.
             $this->log->info("Office365: rebuilding the mail cursor for account {$account->getId()} ($folder).");
 
             $state = array_filter(['since' => $state['since'] ?? null]);
@@ -120,16 +209,22 @@ class MailSync
             ]);
 
             // No $filter: a filtered delta returns at most 5,000 messages. The cut-off is applied below instead.
-            $url = '/me/mailFolders/' . $folder . '/messages/delta';
+            $url = '/me/mailFolders/' . rawurlencode($folder) . '/messages/delta';
             $query = ['$select' => self::SELECT];
         }
 
         $since = (string) $state['since'];
+        $isWatched = $kind === self::KIND_WATCH;
+        // A message leaving a synchronized folder or Deleted Items / Junk Email is looked up in the whole mailbox: Graph
+        // reports a move as a removal from the source folder, and the destination may not be synchronized (e.g.
+        // restored from Deleted Items into Archive). Sent Items (KEEP) says nothing about placement.
+        $watchRemovals = $isWatched || $target !== FolderMap::KEEP;
         $work = 0;
         $skipped = 0;
         $imported = 0;
+        $completed = false;
 
-        while ($work < $budget && $skipped < self::MAX_SKIPPED_PER_RUN) {
+        while ($work < $budget && $skipped < self::MAX_SKIPPED_PER_RUN && time() < $deadline) {
             $lease?->renew();
 
             // Never take a page larger than the remaining budget, so a page is always finished before stopping.
@@ -149,7 +244,15 @@ class MailSync
                     ]));
                     $this->entityManager->saveEntity($account);
 
-                    return [$work, $imported];
+                    return [$work, $imported, $completed];
+                }
+
+                if ($e->isNotFound() && str_starts_with($key, 'mail.folder.')) {
+                    // The subfolder was removed in Outlook since the folder list was read: MailFolders drops it.
+                    $account->setSyncState($key, null);
+                    $this->entityManager->saveEntity($account);
+
+                    return [$work, $imported, $completed];
                 }
 
                 throw $e;
@@ -159,7 +262,20 @@ class MailSync
             $newest = $state['watermark'] ?? null;
 
             foreach ($page['value'] ?? [] as $item) {
-                if (!is_array($item) || isset($item['@removed'])) {
+                if (!is_array($item)) {
+                    continue;
+                }
+
+                if (isset($item['@removed'])) {
+                    // Left the folder: deleted, or moved elsewhere. Only messages tracked by a link are looked up.
+                    if ($watchRemovals) {
+                        $lease?->renew();
+
+                        if ($this->placement->onRemoved($account, $client, $map, (string) ($item['id'] ?? ''))) {
+                            $work++;
+                        }
+                    }
+
                     continue;
                 }
 
@@ -185,7 +301,13 @@ class MailSync
                     continue;
                 }
 
-                if ($this->processMessage($account, $client, $item)) {
+                if ($isWatched) {
+                    $this->placement->onWatchedItem($account, $client, $map, $item);
+
+                    continue;
+                }
+
+                if ($this->processMessage($account, $client, $item, $target)) {
                     $imported++;
                 }
             }
@@ -206,6 +328,7 @@ class MailSync
             if (!empty($page['@odata.deltaLink'])) {
                 unset($state['nextLink']);
                 $state['deltaLink'] = (string) $page['@odata.deltaLink'];
+                $completed = true;
 
                 // The round is complete: everything received up to the newest message seen has been processed.
                 $state['completedWatermark'] = $newest;
@@ -217,7 +340,7 @@ class MailSync
             break;
         }
 
-        return [$work, $imported];
+        return [$work, $imported, $completed];
     }
 
     private function logMismatch(Office365Account $account, string $id): void
@@ -233,7 +356,7 @@ class MailSync
      * @return bool Whether a message was imported.
      * @throws AuthException
      */
-    private function processMessage(Office365Account $account, GraphClient $client, array $item): bool
+    private function processMessage(Office365Account $account, GraphClient $client, array $item, string $target): bool
     {
         $id = (string) ($item['id'] ?? '');
 
@@ -242,6 +365,7 @@ class MailSync
         }
 
         $internetMessageId = (string) ($item['internetMessageId'] ?? '');
+        $isRead = isset($item['isRead']) ? (bool) $item['isRead'] : null;
         $verify = false;
 
         if ($internetMessageId !== '') {
@@ -260,6 +384,9 @@ class MailSync
             $verify = $existing === MailImporter::EXISTING_VERIFY;
 
             if (!$verify && $existing !== MailImporter::EXISTING_NONE) {
+                // Already in the user's mailbox in EspoCRM (or just shared with them).
+                $this->recordCopy($account, $internetMessageId, $id, $target, $isRead);
+
                 return false;
             }
         }
@@ -275,12 +402,18 @@ class MailSync
                     $this->logMismatch($account, $id);
                 }
 
+                if ($result === MailImporter::EXISTING_LINKED) {
+                    $this->recordCopy($account, $internetMessageId, $id, $target, $isRead);
+                }
+
                 if ($result !== MailImporter::EXISTING_NONE) {
                     return false;
                 }
             }
 
-            $this->importer->import($mime, $account->getUserId());
+            $email = $this->importer->import($mime, $account->getUserId());
+
+            $this->recordCopy($account, $internetMessageId, $id, $target, $isRead, $email?->getId());
         } catch (AuthException $e) {
             // No token: stop before the page is marked done, so these messages are retried after reconnecting.
             throw $e;
@@ -302,6 +435,32 @@ class MailSync
         }
 
         return true;
+    }
+
+    /**
+     * Remember which Graph item an email came from (so a move or deletion in Outlook can be traced back to it), and
+     * put the email in the folder's place. A failure here must not fail the import (the message would be downloaded
+     * again next run).
+     */
+    private function recordCopy(
+        Office365Account $account,
+        string $internetMessageId,
+        string $remoteId,
+        string $target,
+        ?bool $isRead,
+        ?string $emailId = null,
+    ): void {
+        try {
+            $emailId ??= $internetMessageId !== '' ? $this->importer->findIdByMessageId($internetMessageId) : null;
+
+            if ($emailId) {
+                $this->placement->seen($account, $emailId, $remoteId, $target, $isRead);
+            }
+        } catch (PDOException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            $this->log->warning("Office365: could not track message $remoteId: " . $e->getMessage());
+        }
     }
 
     private function getInitialSince(Office365Account $account): string

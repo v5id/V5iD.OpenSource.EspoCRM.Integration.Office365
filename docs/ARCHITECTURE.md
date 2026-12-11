@@ -99,7 +99,7 @@ name that Graph documents.
 
 ## Mail rules
 
-- Delta queries per folder (`inbox`, `sentitems`), with the first round filtered by `receivedDateTime ge <since>`.
+- Delta queries per folder (`inbox`, its subfolders, `sentitems`), with the first round filtered by `receivedDateTime ge <since>`.
 - Each new message is checked against EspoCRM by `internetMessageId` first. Message-ID is chosen by the sender, so it
   is never enough to grant access: an existing email is reused only if the user can already see it, or if the mailbox
   copy matches it (sender address, subject, sent time within 10 minutes). A mismatch is skipped and logged.
@@ -109,6 +109,47 @@ name that Graph documents.
 - New messages are fetched as MIME (`/messages/{id}/$value`) and imported through `Espo\Core\Mail\Importer`.
 - Work per run (every message examined, not only imports) is capped by **Max Messages per Run**, and pages are
   requested no larger than the remaining budget; the next run continues from the saved `nextLink`.
+- Folders and placement (`Mail\MailFolders`, `Mail\FolderMap`, `Mail\MailPlacement`; setting **Mirror Outlook
+  Folders**, on by default). Every email is kept where the user has it in Outlook, in the user's own view only
+  (`email_user`: `folderId`, `inArchive`, `inTrash`, the same changes as EspoCRM's Move to Folder / Archive / Trash):
+
+  | In Outlook | In EspoCRM |
+  |---|---|
+  | Inbox | Inbox |
+  | An Inbox subfolder (any depth) | The user's email folder of the same name ("Clients / Acme" for a nested one) |
+  | Deleted Items, Junk Email, or gone from the mailbox | Trash |
+  | Any other folder (Archive, folders outside the Inbox) | Archive |
+  | Sent Items, Drafts, Outbox | Unchanged |
+
+  - Each run lists the Inbox subfolders (up to 200, 5 levels, with their item counts) and creates, renames or (once
+    empty) removes the matching EspoCRM folders; mapping in sync state `mail.folders`. Each subfolder has its own delta
+    cursor (`mail.folder.<Graph ID>`), so mail filed there by Outlook rules is imported too. A subfolder is read only
+    when its counts changed since its last complete round, or every 30 minutes. The mail part of a run stops after 30
+    seconds (EspoCRM marks jobs that wait over a minute as failed); cursors are saved after every page.
+  - The Email list's folder panel shows the user's folders as a collapsible tree
+    (`client/.../views/email-folder/list-side.js`, via `clientDefs/Email.json` → `views/email/list.js`): "A / B" is shown
+    under "A". Expanded folders are kept in the browser's localStorage. The panel is limited to the window's height and
+    scrolls on its own (`initStickableFolders()` is replaced; EspoCRM's version scrolled it together with the page).
+  - Each imported or recognized message gets an `Office365SyncLink` (`resource` = `mail`, target = the Email, `remoteId`
+    = the Graph ID of the user's copy, `mailPlacement` = where the sync last put the email).
+  - Deleted Items and Junk Email have delta cursors of their own (same cut-off). A message seen there, a linked message
+    reported `@removed` from a synchronized folder, and (once per account, resumable, `mail.reconcile`) every email in
+    the user's mailbox since the cut-off that has no link yet are looked up with
+    `GET /me/messages?$filter=internetMessageId eq '…'`; the best copy decides (Inbox, then a subfolder, then Sent
+    Items = no change, then another folder = Archive, then Deleted Items / Junk = Trash).
+  - EspoCRM wins (`FolderMap::decide()`): an email is moved only from where the sync last put it. The first time it is
+    seen it is moved only if it is in the EspoCRM Inbox; an email filed, archived or trashed in EspoCRM is recorded as
+    `espo` and never moved. Group-folder emails are never touched and nothing is deleted.
+  - A message leaving any watched or synchronized folder except Sent Items (`@removed`) is looked up, so a message
+    restored from Deleted Items / Junk Email into a folder that is not synchronized (e.g. Archive) is placed too. Read
+    state from Deleted Items / Junk Email is applied from the copy the link tracks.
+  - The read-state push and the one-time sort stop between items at the run's deadline and renew the lease per item.
+- Read / unread (`Mail\MailPlacement`, setting **Sync Read / Unread**, on by default): the mail link's `mailRead`
+  ('1' / '0') is the state both sides last agreed on. A delta reports `isRead` with every message (also when only the
+  read state changed); it is written to `email_user.isRead` only if it differs from `mailRead` (Outlook changed it), so a
+  message re-sent unchanged never overwrites a change made in EspoCRM. Each run then finds links whose
+  `email_user.isRead` differs from `mailRead` (EspoCRM changed it) and sends `PATCH /me/messages/{id}` with `isRead`,
+  up to 50 per run. Cursor format 3 (`isRead` selected) rebuilt the older cursors once.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

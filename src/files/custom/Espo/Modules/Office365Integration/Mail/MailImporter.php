@@ -319,6 +319,11 @@ class MailImporter
         return trim((string) preg_replace('/\s+/u', ' ', $value));
     }
 
+    public function findIdByMessageId(string $internetMessageId): ?string
+    {
+        return $this->findByMessageId($internetMessageId)?->getId();
+    }
+
     private function findByMessageId(string $internetMessageId): ?Email
     {
         $bare = trim(trim($internetMessageId), '<>');

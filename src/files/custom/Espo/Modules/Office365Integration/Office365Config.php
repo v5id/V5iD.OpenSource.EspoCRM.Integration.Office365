@@ -124,6 +124,22 @@ class Office365Config
         return max(10, min(2000, (int) ($this->config->get('office365MaxMessagesPerRun') ?? 200)));
     }
 
+    /**
+     * Whether Inbox subfolders are synchronized and emails are kept where the user has them in Outlook.
+     */
+    public function isMailFolderMirrorEnabled(): bool
+    {
+        return (bool) ($this->config->get('office365MailMirrorFolders') ?? true);
+    }
+
+    /**
+     * Whether read / unread is kept the same in EspoCRM and Outlook.
+     */
+    public function isMailReadStateSyncEnabled(): bool
+    {
+        return (bool) ($this->config->get('office365MailSyncReadState') ?? true);
+    }
+
     public function getMailInitialDays(): int
     {
         return max(0, min(365, (int) ($this->config->get('office365MailInitialDays') ?? 7)));

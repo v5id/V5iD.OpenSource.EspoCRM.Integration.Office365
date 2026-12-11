@@ -1,5 +1,102 @@
 # Changelog
 
+## 1.1.7 – 2026-12-10
+
+Fix from the review of 1.1.6 (PR #3).
+
+- An email already filed in EspoCRM (by the user or an EspoCRM email filter), archived or in Trash when the sync first
+  saw it was left in place that time, but its folder was recorded as the sync's own placement, so the next report from
+  Outlook (e.g. a read-state change) moved it. Such an email is now recorded as EspoCRM's (`mailPlacement` = `espo`)
+  and is never moved by the sync. Mail imported into the Inbox still follows Outlook on every report.
+- Mail links written by 1.1.2–1.1.6 for emails filed in EspoCRM before their first sync cannot be told apart from the
+  sync's own placements and are not changed.
+
+## 1.1.6 – 2026-12-10
+
+Fixes from the review of PR #3.
+
+- Mail moved out of Deleted Items or Junk Email into a folder that is not synchronized (e.g. Archive) left its email in
+  EspoCRM Trash. A message leaving Deleted Items or Junk Email is now looked up in the whole mailbox like one leaving
+  any synchronized folder (Graph reports a move as a removal from the source folder), so it goes to Archive, its
+  folder or the Inbox.
+- Read / unread changed in Outlook on a message in Deleted Items or Junk Email now reaches EspoCRM too.
+- The first time the sync sees an email (e.g. right after upgrading), it moves it only if it is in the EspoCRM Inbox.
+  An email already filed in EspoCRM, by the user or by an EspoCRM email filter, archived or in Trash, stays where it
+  is. Before, it could be moved to the matching Outlook folder or to Trash.
+- Sending read / unread changes to Outlook and the one-time sort of older mail stop between messages when the run's
+  30 seconds are up, and renew the run's lock before each request. Before, a batch of up to 50 or 100 Graph requests
+  could run past the limit. The sort's position is saved after every email.
+
+## 1.1.5 – 2026-12-10
+
+- Email folder panel: the panel scrolls on its own, with its own scroll bar, when the folders do not fit in the window
+  (e.g. with every folder expanded). EspoCRM moved the panel together with the page, so a folder list longer than the
+  email list could not be scrolled to the end. The panel is still pinned while the email list scrolls; on phones it
+  stays above the list as before.
+
+## 1.1.4 – 2026-12-10
+
+- Mail: read / unread is kept the same in EspoCRM and Outlook, both ways. Reading (or marking unread) an email in
+  Outlook does the same in EspoCRM, where unread emails are shown in bold and counted on their folder; reading one in
+  EspoCRM marks it read in Outlook. Only the side that changed since the last sync is copied, so a change is never
+  overwritten by the other side's old value. Marking an email read also marks its "email received" notification read,
+  as EspoCRM's own Mark as Read does.
+- After upgrading, every synchronized folder is read once more from the import cut-off to pick up the read state of
+  mail already imported (message metadata only; nothing is downloaded again). This runs over the next few sync runs.
+- New setting **Mail: Sync Read / Unread** (Administration > Microsoft 365), on by default. New link column `mailRead`.
+
+## 1.1.3 – 2026-12-10
+
+- Email folder panel: the user's folders are shown as a tree that collapses and expands like Outlook's. A folder named
+  "Parent / Child" (how mirrored Outlook subfolders are named) is shown under "Parent" with the label "Child". Folders
+  are collapsed by default, the folder being viewed is always visible, what a user expands is remembered in their
+  browser, and a collapsed folder shows the unread count of everything inside it. A long folder list no longer runs
+  past the bottom of the page. EspoCRM's Email list view is extended for this (`clientDefs/Email.json`); selecting
+  folders, unread counts and dragging emails onto folders are EspoCRM's own.
+- Mail runs are shorter. With many Inbox subfolders a run took over a minute; EspoCRM runs jobs one after another and
+  marks a job that waits more than a minute as failed, so other jobs (also EspoCRM's own) failed. Now a subfolder is
+  read only when its item counts changed (they come with the folder list) or every 30 minutes, and the mail part of a
+  run stops after 30 seconds; the next run continues.
+- Up to 200 Inbox subfolders are mirrored (was 90). On install, EspoCRM's `emailFolderMaxCount` (how many folders the
+  panel lists, default 100) is set to 250 unless the administrator has set it.
+
+## 1.1.2 – 2026-12-10
+
+Mail now follows Outlook: emails deleted, junked, moved or filed in Outlook stayed in the EspoCRM Inbox.
+
+- Inbox subfolders are synchronized: each becomes an EspoCRM email folder of the same name (a nested folder is named by
+  its path, e.g. "Clients / Acme"), and mail in it, including mail filed there by Outlook rules, is imported into it.
+  Folders renamed in Outlook are renamed; folders removed in Outlook are removed once empty.
+- Every email is kept where the user has it in Outlook: Inbox → Inbox, an Inbox subfolder → its folder, Deleted Items
+  or Junk Email → Trash, any other folder (e.g. Archive) → Archive. A message moved back in Outlook moves back.
+- Only the user's own view changes, exactly as EspoCRM's Move to Folder / Archive / Trash: the email record stays for
+  other users and for the accounts, contacts and cases it is linked to, and nothing is deleted. An email the user moves
+  in EspoCRM stays where they put it, and the sync never takes an email out of the user's Trash unless it put it there.
+- Mail imported by earlier versions is sorted once after upgrading (up to 100 emails per run), and Deleted Items and
+  Junk Email are walked from the import cut-off, so mail already deleted or junked is handled too. Mail permanently
+  deleted before the upgrade cannot be traced and stays.
+- New setting **Mail: Mirror Outlook Folders** (Administration > Microsoft 365), on by default. It replaces 1.1.0's
+  **Move Deleted Emails to Trash** (its value is kept). Off: Inbox and Sent Items are imported as before and nothing
+  is moved.
+- Mail links record where the sync put the email (new column `mailPlacement`, replacing 1.1.0's `mailTrashed`; emails
+  1.1.0 trashed are carried over on upgrade).
+
+## 1.1.0 – 2026-12-10
+
+Mail: emails deleted in Outlook stayed in EspoCRM.
+
+- An email deleted in Outlook is now moved to the user's Trash in EspoCRM, like the user's own Move to Trash: the
+  record stays for other users and for the accounts, contacts and cases it is linked to, and it can be retrieved from
+  Trash. Moving the message back out of Deleted Items in Outlook takes it out of Trash again (only if the sync put it
+  there). Before, deletions were ignored, and refreshing or re-running the sync did not help.
+- Covered: deleting to Deleted Items (watched with a delta of its own; this also catches mail deleted before upgrading,
+  while it is still in Deleted Items) and permanent deletion (Shift+Delete) of mail imported from this version on.
+  Moving a message to another folder, e.g. Archive, is recognized and leaves the email alone. Group-folder emails are
+  never touched.
+- New setting **Mail: Move Deleted Emails to Trash** (Administration > Microsoft 365), on by default.
+- Each imported message is now tracked with a sync link (`resource` = `mail`); new columns are added on upgrade. No new
+  Microsoft Graph permission is needed (`Mail.ReadWrite`).
+
 ## 0.1.20 – 2026-12-10
 
 Fix from the post-0.1.19 review of PR #1.

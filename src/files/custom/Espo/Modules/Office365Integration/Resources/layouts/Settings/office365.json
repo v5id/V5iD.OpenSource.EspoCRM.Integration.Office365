@@ -27,6 +27,14 @@
                 {
                     "name": "office365MaxMessagesPerRun"
                 },
+                {
+                    "name": "office365MailMirrorFolders"
+                }
+            ],
+            [
+                {
+                    "name": "office365MailSyncReadState"
+                },
                 false
             ]
         ]

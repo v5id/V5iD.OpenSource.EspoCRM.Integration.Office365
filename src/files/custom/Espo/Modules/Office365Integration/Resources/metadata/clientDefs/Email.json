@@ -1,0 +1,5 @@
+{
+    "views": {
+        "list": "office365-integration:views/email/list"
+    }
+}

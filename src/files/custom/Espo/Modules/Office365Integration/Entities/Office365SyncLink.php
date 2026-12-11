@@ -21,6 +21,8 @@ class Office365SyncLink extends Entity
 
     public const RESOURCE_CALENDAR = 'calendar';
     public const RESOURCE_CONTACTS = 'contacts';
+    /** One link per account and email: the Graph ID of the user's copy and where the sync put it (Mail\MailPlacement). */
+    public const RESOURCE_MAIL = 'mail';
 
     public const ORIGIN_ESPO = 'espo';
     public const ORIGIN_OFFICE365 = 'office365';
