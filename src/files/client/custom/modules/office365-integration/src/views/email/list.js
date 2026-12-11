@@ -157,6 +157,14 @@ define('office365-integration:views/email/list', ['views/email/list'], (Dep) => 
                 return;
             }
 
+            if (this.o365UserIsBusy()) {
+                // As for any other refresh. The baseline stays unrecorded, so the next poll asks again; both ages grow
+                // by the same amount, so it still finds the list may be stale and refreshes once the user is done.
+                console.debug(LOG_PREFIX, 'refresh waits: emails selected or a dialog is open');
+
+                return;
+            }
+
             console.debug(LOG_PREFIX, 'mail changed while the page was loading: refreshing the list');
 
             // Folders too: the panel may have been read before the change as well.

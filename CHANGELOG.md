@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.13 – 2026-12-11
+
+Fix from the review of PR #4.
+
+- The catch-up refresh after the page's first answer (1.1.10) did not wait while emails were selected or a dialog was
+  open, unlike every other refresh, so the list could reload under the user. It now waits too: the baseline stays
+  unrecorded, the next poll asks again, and the list reloads once the user is done. (While it waits, polls only read
+  the revision; checks of the mailbox resume after the refresh.)
+
 ## 1.1.12 – 2026-12-11
 
 - The copyright holder is named in full, "V5iD, Inc.", in every file's notice, in NOTICE and in the README, and as
