@@ -121,7 +121,7 @@ class MailImporter
         }
 
         try {
-            $same = self::fingerprintMime($mime) === $this->fingerprintStored($email);
+            $same = self::mayShare(self::fingerprintMime($mime), $this->fingerprintStored($email));
         } catch (Throwable) {
             $same = false;
         }
@@ -139,16 +139,35 @@ class MailImporter
     }
 
     /**
+     * Whether a user's own copy (fingerprint of the message in their mailbox) may be linked to the stored email: the
+     * content must be identical (body, To, Cc, attachments), and every Bcc recipient the stored email holds must also
+     * be in the user's copy. Bcc recipients are hidden from the other recipients; a sender's copy (e.g. from Sent
+     * Items) records them, a delivered copy does not. Linking a recipient to a sender-side email would show them
+     * through EspoCRM's Bcc field, so it is refused unless their copy already shows each of them.
+     *
+     * @param array<string, mixed> $own
+     * @param array<string, mixed> $stored
+     */
+    public static function mayShare(array $own, array $stored): bool
+    {
+        $ownBcc = $own['bcc'];
+        $storedBcc = $stored['bcc'];
+        unset($own['bcc'], $stored['bcc']);
+
+        return $own === $stored && array_diff($storedBcc, $ownBcc) === [];
+    }
+
+    /**
      * Content fingerprint of a raw message, built the way EspoCRM's parser stores it:
      * - html: the HTML parts joined with <br>, complete with all markup and attributes (link targets, image sources);
      *   only `cid:` references, which EspoCRM rewrites to attachment URLs, are replaced by the referenced part's
      *   SHA-256 on both sides;
      * - plain: the text parts joined;
-     * - to, cc: the recipient addresses;
+     * - to, cc, bcc: the recipient addresses (Bcc is compared separately, see mayShare());
      * - attachments: the SHA-256 of every attachment part (inline ones included).
      * Only runs of whitespace are folded. Anything else that differs makes the fingerprints differ.
      *
-     * @return array{html: string, plain: string, to: string[], cc: string[], attachments: string[]}
+     * @return array{html: string, plain: string, to: string[], cc: string[], bcc: string[], attachments: string[]}
      */
     public static function fingerprintMime(string $mime): array
     {
@@ -193,12 +212,13 @@ class MailImporter
             'plain' => self::fold($plain),
             'to' => self::headerAddresses($message, 'To'),
             'cc' => self::headerAddresses($message, 'Cc'),
+            'bcc' => self::headerAddresses($message, 'Bcc'),
             'attachments' => $attachments,
         ];
     }
 
     /**
-     * @return array{html: string, plain: string, to: string[], cc: string[], attachments: string[]}
+     * @return array{html: string, plain: string, to: string[], cc: string[], bcc: string[], attachments: string[]}
      */
     private function fingerprintStored(Email $email): array
     {
@@ -231,11 +251,25 @@ class MailImporter
 
         return [
             'html' => $isHtml ? self::fold(strtr($body, $byUrl)) : '',
-            'plain' => self::fold((string) ($email->get('bodyPlain') ?? ($isHtml ? '' : $body))),
+            'plain' => self::fold($this->storedBodyPlain($email)),
             'to' => $this->storedAddresses($email, 'toEmailAddresses'),
             'cc' => $this->storedAddresses($email, 'ccEmailAddresses'),
+            'bcc' => $this->storedAddresses($email, 'bccEmailAddresses'),
             'attachments' => $attachments,
         ];
+    }
+
+    /**
+     * The plain text exactly as stored (the parser stores the text parts, or nothing for an HTML-only message). Read
+     * from the column: Email::getBodyPlain() derives text from the HTML when it is empty, which would make every
+     * HTML-only message differ from its own copy.
+     */
+    private function storedBodyPlain(Email $email): string
+    {
+        $select = $this->entityManager->getPDO()->prepare('SELECT body_plain FROM email WHERE id = ?');
+        $select->execute([$email->getId()]);
+
+        return (string) $select->fetchColumn();
     }
 
     /**
@@ -265,7 +299,9 @@ class MailImporter
     {
         $list = [];
 
-        foreach ($this->entityManager->getRDBRepository(Email::ENTITY_TYPE)->getRelation($email, $link)->find() as $item) {
+        $items = $this->entityManager->getRDBRepository(Email::ENTITY_TYPE)->getRelation($email, $link)->find();
+
+        foreach ($items as $item) {
             $list[] = strtolower(trim((string) ($item->get('lower') ?: $item->get('name'))));
         }
 

@@ -19,6 +19,11 @@ define('office365-integration:views/office365/index', ['view', 'office365-integr
             {{#unless isConfigured}}
                 <div class="panel panel-default"><div class="panel-body">
                     {{translate 'notConfigured' category='messages' scope='Office365'}}
+                    {{#if hasConnection}}
+                        <p style="margin-top: 12px;">
+                            <button class="btn btn-danger" data-action="disconnect">{{translate 'Disconnect' scope='Office365'}}</button>
+                        </p>
+                    {{/if}}
                 </div></div>
             {{else}}
                 <div class="panel panel-default">
@@ -51,9 +56,11 @@ define('office365-integration:views/office365/index', ['view', 'office365-integr
                             {{#if isConnected}}
                                 <button class="btn btn-default" data-action="syncNow">{{translate 'Sync Now' scope='Office365'}}</button>
                                 <button class="btn btn-default" data-action="connect">{{translate 'Reconnect' scope='Office365'}}</button>
-                                <button class="btn btn-danger" data-action="disconnect">{{translate 'Disconnect' scope='Office365'}}</button>
                             {{else}}
                                 <button class="btn btn-primary" data-action="connect">{{translate 'Connect' scope='Office365'}}</button>
+                            {{/if}}
+                            {{#if hasConnection}}
+                                <button class="btn btn-danger" data-action="disconnect">{{translate 'Disconnect' scope='Office365'}}</button>
                             {{/if}}
                         </div>
                     </div>
@@ -120,6 +127,8 @@ define('office365-integration:views/office365/index', ['view', 'office365-integr
                 isLoading: false,
                 isConfigured: p.isConfigured,
                 isConnected: account.status === 'Connected',
+                // Any stored connection (also one in Error) can be removed, even if sync cannot run.
+                hasConnection: !!account.status && account.status !== 'Disconnected',
                 isError: account.status === 'Error',
                 statusText: account.status ?
                     this.getLanguage().translateOption(account.status, 'status', 'Office365Account') : '',

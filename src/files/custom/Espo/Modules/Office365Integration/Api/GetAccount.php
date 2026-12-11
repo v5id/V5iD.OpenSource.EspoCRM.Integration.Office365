@@ -16,6 +16,7 @@ use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Entities\User;
 use Espo\Modules\Office365Integration\Account\UserAccess;
+use Espo\Modules\Office365Integration\Contacts\ContactSync;
 use Espo\Modules\Office365Integration\Account\AccountService;
 use Espo\Modules\Office365Integration\OAuth\ProviderResolver;
 use Espo\Modules\Office365Integration\Office365Config;
@@ -36,13 +37,17 @@ class GetAccount implements Action
     {
         UserAccess::assertCanConnect($this->user);
 
+        $account = $this->accountService->findByUserId($this->user->getId());
+
+        // The folder this account actually syncs (it can differ from the setting if a rename could not be applied).
+        $folderName = $account?->getSyncState(ContactSync::FOLDER_STATE_KEY)['name'] ?? null;
+
         return ResponseComposer::json([
             'isConfigured' => $this->providerResolver->getActive() !== null,
             'allowedFeatures' => $this->config->getAllowedFeatures(),
-            'contactFolderName' => $this->config->getContactFolderName(),
-            'account' => $this->accountService->toClientData(
-                $this->accountService->findByUserId($this->user->getId())
-            ),
+            'contactFolderName' => is_string($folderName) && $folderName !== '' ?
+                $folderName : $this->config->getContactFolderName(),
+            'account' => $this->accountService->toClientData($account),
         ]);
     }
 }

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.19 – 2026-12-10
+
+Fixes from the post-0.1.18 review of PR #1.
+
+Security
+- Mail: a user's own copy is linked to a stored email only if it already shows every Bcc recipient the stored email
+  holds. A delivered copy does not list the sender's Bcc recipients, so linking a To/Cc recipient to the sender's
+  record (e.g. an email sent from EspoCRM) would have shown them through EspoCRM's Bcc field. A sender's copy may
+  still be linked to a recipient-side record.
+- Mail: the content check compares the stored plain-text body as stored. EspoCRM derives plain text from the HTML
+  when none was stored, so a genuine copy of an HTML-only email never matched (this failed safe, but stopped
+  legitimate sharing).
+
+User page
+- Disconnect is offered for every stored connection, including one in Error after Microsoft rejected its token, and
+  also while the integration is not configured. Previously it was shown only for Connected.
+
+Contacts
+- When the administrator changes the contact folder name, each user's managed Outlook folder is renamed on the next
+  sync, once. If Outlook refuses the rename (e.g. a folder with that name exists), the folder keeps its name and keeps
+  being synced. The user's page now shows the name of the folder that is actually synced, including after a user
+  renames it in Outlook.
+
 ## 0.1.18 – 2026-12-10
 
 Fix from the post-0.1.17 review of PR #1.

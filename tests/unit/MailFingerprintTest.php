@@ -93,4 +93,32 @@ class MailFingerprintTest extends TestCase
         $this->assertSame(['bob@fabrikam.test', 'carol@fabrikam.test'], MailImporter::fingerprintMime($withTo)['to']);
         $this->assertNotSame(MailImporter::fingerprintMime($base), MailImporter::fingerprintMime($withTo));
     }
+
+    public function testBccIsReadFromTheMessage(): void
+    {
+        $sent = "Bcc: hidden@fabrikam.test\r\n" . self::message('A1', '<p>Hi</p>', 'x');
+
+        $this->assertSame(['hidden@fabrikam.test'], MailImporter::fingerprintMime($sent)['bcc']);
+    }
+
+    public function testRecipientCopyMayNotBeLinkedToASenderRecordWithBcc(): void
+    {
+        $delivered = MailImporter::fingerprintMime(self::message('A1', '<p>Hi</p>', 'x'));
+        $senderRecord = MailImporter::fingerprintMime(
+            "Bcc: hidden@fabrikam.test\r\n" . self::message('A1', '<p>Hi</p>', 'x')
+        );
+
+        $this->assertFalse(MailImporter::mayShare($delivered, $senderRecord));
+    }
+
+    public function testSenderCopyMayBeLinkedToARecipientRecord(): void
+    {
+        $sent = MailImporter::fingerprintMime(
+            "Bcc: hidden@fabrikam.test\r\n" . self::message('A1', '<p>Hi</p>', 'x')
+        );
+        $recipientRecord = MailImporter::fingerprintMime(self::message('A1', '<p>Hi</p>', 'x'));
+
+        $this->assertTrue(MailImporter::mayShare($sent, $recipientRecord));
+        $this->assertTrue(MailImporter::mayShare($sent, $sent));
+    }
 }

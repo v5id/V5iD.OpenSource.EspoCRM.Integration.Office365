@@ -41,6 +41,9 @@ class ContactSync
 {
     public const STATE_KEY = 'contacts';
 
+    /** The managed folder's actual name, and the configured name last applied to it. */
+    public const FOLDER_STATE_KEY = 'contactFolder';
+
     private const PUSH_BATCH = 200;
     private const PULL_BUDGET = 500;
     private const PAGE_SIZE = 50;
@@ -72,10 +75,30 @@ class ContactSync
     public function ensureFolder(Office365Account $account, GraphClient $client): string
     {
         $currentId = $account->get('contactFolderId');
+        $name = $this->config->getContactFolderName();
+        $folderState = $account->getSyncState(self::FOLDER_STATE_KEY);
 
         if ($currentId) {
             try {
-                $client->get('/me/contactFolders/' . rawurlencode($currentId), ['$select' => 'id']);
+                $folder = $client->get(
+                    '/me/contactFolders/' . rawurlencode($currentId),
+                    ['$select' => 'id,displayName']
+                );
+
+                $actual = (string) ($folder['displayName'] ?? '');
+
+                // The administrator changed the folder name since this folder was set up: rename it once, so the
+                // name shown to the user is the folder that is synced. (A later rename by the user in Outlook is
+                // left alone.)
+                if (($folderState['appliedName'] ?? $actual) !== $name) {
+                    $actual = $this->renameFolder($account, $client, $currentId, $name) ?? $actual;
+                    $folderState['appliedName'] = $name;
+                }
+
+                $this->storeFolderState($account, [
+                    'appliedName' => $folderState['appliedName'] ?? $name,
+                    'name' => $actual,
+                ]);
 
                 return $currentId;
             } catch (GraphException $e) {
@@ -84,8 +107,6 @@ class ContactSync
                 }
             }
         }
-
-        $name = $this->config->getContactFolderName();
 
         $list = $client->get('/me/contactFolders', [
             '$filter' => "displayName eq '" . str_replace("'", "''", $name) . "'",
@@ -110,9 +131,47 @@ class ContactSync
         }
 
         $account->set('contactFolderId', $folderId);
-        $this->entityManager->saveEntity($account);
+        $this->storeFolderState($account, ['appliedName' => $name, 'name' => $name]);
 
         return $folderId;
+    }
+
+    /**
+     * @return ?string The new name, or null if the folder could not be renamed (e.g. a folder with that name already
+     *     exists); it is then kept and synced under its current name, which the user's page shows.
+     * @throws GraphException
+     */
+    private function renameFolder(
+        Office365Account $account,
+        GraphClient $client,
+        string $folderId,
+        string $name,
+    ): ?string {
+        try {
+            $client->patch('/me/contactFolders/' . rawurlencode($folderId), ['displayName' => $name]);
+
+            return $name;
+        } catch (GraphException $e) {
+            if ($e->isFatalForRun()) {
+                throw $e;
+            }
+
+            $this->log->warning(
+                "Office365: could not rename the contact folder of account {$account->getId()} to '$name': " .
+                $e->getMessage()
+            );
+
+            return null;
+        }
+    }
+
+    /**
+     * @param array{appliedName: string, name: string} $state
+     */
+    private function storeFolderState(Office365Account $account, array $state): void
+    {
+        $account->setSyncState(self::FOLDER_STATE_KEY, $state);
+        $this->entityManager->saveEntity($account);
     }
 
     public function push(
