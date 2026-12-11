@@ -51,7 +51,7 @@ jobs:
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Composer packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-php${{ matrix.php }}-${{ hashFiles('composer.json') }}
@@ -98,9 +98,11 @@ jobs:
 
       - name: Upload package as a workflow artifact
         # Lets you download and try the package from any pull request before you release it.
-        uses: actions/upload-artifact@v6
+        # archive: false uploads the zip as it is, so the download is the installable package itself rather than a
+        # zip wrapped in another zip. The artifact takes the file's name (office365-integration-<version>.zip).
+        uses: actions/upload-artifact@v7
         with:
-          name: office365-integration-package
           path: build/office365-integration-*.zip
+          archive: false
           if-no-files-found: error
           retention-days: 14
