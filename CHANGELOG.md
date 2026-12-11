@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.5 – 2026-12-10
+
+- Email folder panel: the panel scrolls on its own, with its own scroll bar, when the folders do not fit in the window
+  (e.g. with every folder expanded). EspoCRM moved the panel together with the page, so a folder list longer than the
+  email list could not be scrolled to the end. The panel is still pinned while the email list scrolls; on phones it
+  stays above the list as before.
+
 ## 1.1.4 – 2026-12-10
 
 - Mail: read / unread is kept the same in EspoCRM and Outlook, both ways. Reading (or marking unread) an email in

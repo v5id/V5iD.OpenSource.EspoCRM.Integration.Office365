@@ -128,7 +128,8 @@ name that Graph documents.
     seconds (EspoCRM marks jobs that wait over a minute as failed); cursors are saved after every page.
   - The Email list's folder panel shows the user's folders as a collapsible tree
     (`client/.../views/email-folder/list-side.js`, via `clientDefs/Email.json` → `views/email/list.js`): "A / B" is shown
-    under "A". Expanded folders are kept in the browser's localStorage.
+    under "A". Expanded folders are kept in the browser's localStorage. The panel is limited to the window's height and
+    scrolls on its own (`initStickableFolders()` is replaced; EspoCRM's version scrolled it together with the page).
   - Each imported or recognized message gets an `Office365SyncLink` (`resource` = `mail`, target = the Email, `remoteId`
     = the Graph ID of the user's copy, `mailPlacement` = where the sync last put the email).
   - Deleted Items and Junk Email have delta cursors of their own (same cut-off). A message seen there, a linked message
