@@ -138,6 +138,12 @@ name that Graph documents.
     Items = no change, then another folder = Archive, then Deleted Items / Junk = Trash).
   - EspoCRM wins: an email is moved only from where the sync last put it. The first time it is seen it is only moved out
     of the Inbox, never out of the user's Trash. Group-folder emails are never touched and nothing is deleted.
+- Read / unread (`Mail\MailPlacement`, setting **Sync Read / Unread**, on by default): the mail link's `mailRead`
+  ('1' / '0') is the state both sides last agreed on. A delta reports `isRead` with every message (also when only the
+  read state changed); it is written to `email_user.isRead` only if it differs from `mailRead` (Outlook changed it), so a
+  message re-sent unchanged never overwrites a change made in EspoCRM. Each run then finds links whose
+  `email_user.isRead` differs from `mailRead` (EspoCRM changed it) and sends `PATCH /me/messages/{id}` with `isRead`,
+  up to 50 per run. Cursor format 3 (`isRead` selected) rebuilt the older cursors once.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

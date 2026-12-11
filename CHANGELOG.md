@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.4 – 2026-12-10
+
+- Mail: read / unread is kept the same in EspoCRM and Outlook, both ways. Reading (or marking unread) an email in
+  Outlook does the same in EspoCRM, where unread emails are shown in bold and counted on their folder; reading one in
+  EspoCRM marks it read in Outlook. Only the side that changed since the last sync is copied, so a change is never
+  overwritten by the other side's old value. Marking an email read also marks its "email received" notification read,
+  as EspoCRM's own Mark as Read does.
+- After upgrading, every synchronized folder is read once more from the import cut-off to pick up the read state of
+  mail already imported (message metadata only; nothing is downloaded again). This runs over the next few sync runs.
+- New setting **Mail: Sync Read / Unread** (Administration > Microsoft 365), on by default. New link column `mailRead`.
+
 ## 1.1.3 – 2026-12-10
 
 - Email folder panel: the user's folders are shown as a tree that collapses and expands like Outlook's. A folder named

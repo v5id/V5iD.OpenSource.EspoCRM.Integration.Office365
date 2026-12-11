@@ -157,6 +157,19 @@ class MailPlacementTest extends TestCase
         $this->assertSame(true, MailFolders::due(['polledAt' => $now - 1800] + $polled, $done, $now));
     }
 
+    public function testReadStateFromOutlookOnlyWhenOutlookChanged(): void
+    {
+        // Never synced: Outlook's state is taken.
+        $this->assertSame(true, MailPlacement::readChange(null, true));
+        $this->assertSame(true, MailPlacement::readChange('', false));
+        // Read or unread in Outlook since the last sync.
+        $this->assertSame(true, MailPlacement::readChange('0', true));
+        $this->assertSame(true, MailPlacement::readChange('1', false));
+        // Unchanged in Outlook (the message was re-sent for another change): a change in EspoCRM is kept.
+        $this->assertSame(false, MailPlacement::readChange('1', true));
+        $this->assertSame(false, MailPlacement::readChange('0', false));
+    }
+
     public function testODataStringAndMessageId(): void
     {
         $this->assertSame("'<o''brien@example.com>'", MailPlacement::odataString("<o'brien@example.com>"));

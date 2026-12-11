@@ -44,7 +44,7 @@ class MailSync
     /** Re-read this much before the watermark when rebuilding a cursor; duplicates are recognized by Message-ID. */
     private const WATERMARK_OVERLAP_HOURS = 24;
 
-    private const SELECT = 'id,internetMessageId,isDraft,receivedDateTime,sentDateTime,subject,from';
+    private const SELECT = 'id,internetMessageId,isDraft,isRead,receivedDateTime,sentDateTime,subject,from';
 
     /** Folders watched for deletions; never imported. */
     private const WATCHED = ['deleteditems', 'junkemail'];
@@ -64,8 +64,13 @@ class MailSync
     /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
      * receivedDateTime $filter, for which Graph returns at most 5,000 messages in total, so they are rebuilt once.
+     * 3: `isRead` is selected; older cursors are rebuilt once so the read state of mail already imported is read
+     * (metadata only: known messages are not downloaded again).
      */
-    private const STATE_VERSION = 2;
+    private const STATE_VERSION = 3;
+
+    /** Read / unread changes made in EspoCRM sent to Outlook per run (one request each). */
+    private const READ_PUSH_PER_RUN = 50;
 
     /**
      * Messages older than the cut-off cost only their metadata (no download, no import); they do not count against
@@ -141,6 +146,13 @@ class MailSync
             }
         }
 
+        // EspoCRM's read / unread changes, after Outlook's were taken in above.
+        if ($this->config->isMailReadStateSyncEnabled() && time() < $deadline) {
+            $lease?->renew();
+
+            $this->placement->pushReadState($account, $client, self::READ_PUSH_PER_RUN);
+        }
+
         if ($mirror && $budget > 0 && time() < $deadline) {
             $lease?->renew();
 
@@ -176,8 +188,8 @@ class MailSync
         $state = $account->getSyncState($key);
 
         if ($state && ($state['v'] ?? 1) < self::STATE_VERSION) {
-            // A filtered cursor from an earlier version may have stopped at Graph's 5,000-message limit: walk the
-            // folder again from the original cut-off. Messages already imported are recognized by Message-ID.
+            // An older cursor (see STATE_VERSION): walk the folder again from the original cut-off. Messages already
+            // imported are recognized by Message-ID.
             $this->log->info("Office365: rebuilding the mail cursor for account {$account->getId()} ($folder).");
 
             $state = array_filter(['since' => $state['since'] ?? null]);
@@ -349,6 +361,7 @@ class MailSync
         }
 
         $internetMessageId = (string) ($item['internetMessageId'] ?? '');
+        $isRead = isset($item['isRead']) ? (bool) $item['isRead'] : null;
         $verify = false;
 
         if ($internetMessageId !== '') {
@@ -368,7 +381,7 @@ class MailSync
 
             if (!$verify && $existing !== MailImporter::EXISTING_NONE) {
                 // Already in the user's mailbox in EspoCRM (or just shared with them).
-                $this->recordCopy($account, $internetMessageId, $id, $target);
+                $this->recordCopy($account, $internetMessageId, $id, $target, $isRead);
 
                 return false;
             }
@@ -386,7 +399,7 @@ class MailSync
                 }
 
                 if ($result === MailImporter::EXISTING_LINKED) {
-                    $this->recordCopy($account, $internetMessageId, $id, $target);
+                    $this->recordCopy($account, $internetMessageId, $id, $target, $isRead);
                 }
 
                 if ($result !== MailImporter::EXISTING_NONE) {
@@ -396,7 +409,7 @@ class MailSync
 
             $email = $this->importer->import($mime, $account->getUserId());
 
-            $this->recordCopy($account, $internetMessageId, $id, $target, $email?->getId());
+            $this->recordCopy($account, $internetMessageId, $id, $target, $isRead, $email?->getId());
         } catch (AuthException $e) {
             // No token: stop before the page is marked done, so these messages are retried after reconnecting.
             throw $e;
@@ -430,13 +443,14 @@ class MailSync
         string $internetMessageId,
         string $remoteId,
         string $target,
+        ?bool $isRead,
         ?string $emailId = null,
     ): void {
         try {
             $emailId ??= $internetMessageId !== '' ? $this->importer->findIdByMessageId($internetMessageId) : null;
 
             if ($emailId) {
-                $this->placement->seen($account, $emailId, $remoteId, $target);
+                $this->placement->seen($account, $emailId, $remoteId, $target, $isRead);
             }
         } catch (PDOException $e) {
             throw $e;

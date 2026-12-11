@@ -113,6 +113,7 @@ class AfterInstall
             'office365MaxMessagesPerRun' => 200,
             // 1.1.0 named this setting office365MailSyncDeletions.
             'office365MailMirrorFolders' => $config->get('office365MailSyncDeletions') ?? true,
+            'office365MailSyncReadState' => true,
             'office365ContactFolderName' => 'EspoCRM',
             'office365SsoTenantRestriction' => true,
             // EspoCRM core: how many email folders a user's folder list shows (default 100). Mirrored Outlook Inbox

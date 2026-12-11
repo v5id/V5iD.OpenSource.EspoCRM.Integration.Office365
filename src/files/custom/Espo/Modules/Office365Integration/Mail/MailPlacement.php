@@ -17,6 +17,7 @@ use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\Modules\Office365Integration\Graph\AuthException;
 use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
+use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -37,6 +38,11 @@ use Throwable;
  *   of an Outlook folder that is gone, are looked up the same way (reconcileStep()).
  * The place the sync last put an email is kept on its mail link; an email the user moved in EspoCRM since then stays
  * where they put it (FolderMap::move()).
+ *
+ * Read / unread (setting **Sync Read / Unread**) is kept the same both ways. The link holds the state both sides last
+ * agreed on (`mailRead`: '1', '0', or null before the first sync); only a side that changed since is copied to the
+ * other (readChange()). Outlook's changes arrive with the folder deltas; EspoCRM's are found with one query per run and
+ * sent with PATCH /me/messages/{id} (pushReadState()).
  */
 class MailPlacement
 {
@@ -46,8 +52,19 @@ class MailPlacement
         private EntityManager $entityManager,
         private LinkRepository $linkRepository,
         private MailImporter $importer,
+        private Office365Config $config,
         private Log $log,
     ) {}
+
+    /**
+     * Whether Outlook's read state should be written to EspoCRM: Outlook changed it since the last sync (or it was
+     * never synced). An unchanged value, re-sent because something else about the message changed, never overwrites
+     * a change made in EspoCRM.
+     */
+    public static function readChange(?string $recorded, bool $outlookIsRead): bool
+    {
+        return $recorded === null || $recorded === '' || $recorded !== ($outlookIsRead ? '1' : '0');
+    }
 
     /**
      * The Message-ID in the form Graph's internetMessageId uses (in angle brackets).
@@ -71,10 +88,127 @@ class MailPlacement
      * A message seen in a synchronized folder is the given email.
      *
      * @param string $target The folder's placement (FolderMap::KEEP for Sent Items, or when mirroring is off).
+     * @param ?bool $isRead Outlook's read state of the message, if Graph sent it.
      */
-    public function seen(Office365Account $account, string $emailId, string $remoteId, string $target): void
+    public function seen(
+        Office365Account $account,
+        string $emailId,
+        string $remoteId,
+        string $target,
+        ?bool $isRead = null,
+    ): void {
+        $link = $this->place($account, $emailId, $this->findLink($account, $emailId), $target, $remoteId);
+
+        if ($link && $isRead !== null && $this->config->isMailReadStateSyncEnabled()) {
+            $this->readFromOutlook($link, $emailId, $account->getUserId(), $isRead);
+        }
+    }
+
+    /**
+     * Send read / unread changes made in EspoCRM to Outlook.
+     *
+     * @return int Number of messages updated in Outlook.
+     * @throws AuthException
+     * @throws GraphException
+     */
+    public function pushReadState(Office365Account $account, GraphClient $client, int $limit): int
     {
-        $this->place($account, $emailId, $this->findLink($account, $emailId), $target, $remoteId);
+        $select = $this->entityManager->getPDO()->prepare(
+            'SELECT l.id, l.remote_id, eu.is_read FROM office365_sync_link l ' .
+            'JOIN email_user eu ON eu.email_id = l.target_id AND eu.user_id = ? AND eu.deleted = 0 ' .
+            "WHERE l.office365_account_id = ? AND l.resource = 'mail' AND l.deleted = 0 " .
+            "AND l.remote_id IS NOT NULL AND l.mail_read IN ('0', '1') " .
+            "AND eu.is_read <> (l.mail_read = '1') " .
+            'ORDER BY l.modified_at LIMIT ' . max(1, $limit)
+        );
+        $select->execute([$account->getUserId(), $account->getId()]);
+
+        $count = 0;
+
+        foreach ($select->fetchAll(\PDO::FETCH_NUM) as [$linkId, $remoteId, $isRead]) {
+            $isRead = (bool) $isRead;
+
+            try {
+                $client->patch('/me/messages/' . rawurlencode((string) $remoteId), ['isRead' => $isRead]);
+                $count++;
+            } catch (GraphException $e) {
+                if ($e->isFatalForRun()) {
+                    throw $e;
+                }
+
+                if (!$e->isNotFound()) {
+                    // Tried again next run.
+                    $this->log->warning("Office365: could not set read state of message $remoteId: " . $e->getMessage());
+
+                    continue;
+                }
+
+                // This copy is gone (moved or deleted; a move is seen with the next delta): nothing to update.
+            }
+
+            $this->setLinkRead((string) $linkId, $isRead);
+        }
+
+        return $count;
+    }
+
+    /**
+     * @throws Throwable
+     */
+    private function readFromOutlook(Office365SyncLink $link, string $emailId, string $userId, bool $isRead): void
+    {
+        $recorded = $link->get('mailRead');
+
+        if (!self::readChange(is_string($recorded) ? $recorded : null, $isRead)) {
+            return;
+        }
+
+        $update = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Email::RELATIONSHIP_EMAIL_USER)
+            ->set(['isRead' => $isRead])
+            ->where([
+                Attribute::DELETED => false,
+                'userId' => $userId,
+                'emailId' => $emailId,
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
+
+        if ($isRead) {
+            // As EspoCRM's own Mark as Read: the "email received" notification is read too.
+            $notifications = $this->entityManager->getQueryBuilder()
+                ->update()
+                ->in('Notification')
+                ->set(['read' => true])
+                ->where([
+                    'userId' => $userId,
+                    'relatedType' => Email::ENTITY_TYPE,
+                    'relatedId' => $emailId,
+                    'read' => false,
+                    'type' => 'EmailReceived',
+                ])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($notifications);
+        }
+
+        $this->setLinkRead($link->getId(), $isRead);
+        $link->set('mailRead', $isRead ? '1' : '0');
+        $link->setFetched('mailRead', $isRead ? '1' : '0');
+    }
+
+    private function setLinkRead(string $linkId, bool $isRead): void
+    {
+        $update = $this->entityManager->getQueryBuilder()
+            ->update()
+            ->in(Office365SyncLink::ENTITY_TYPE)
+            ->set(['mailRead' => $isRead ? '1' : '0'])
+            ->where([Attribute::ID => $linkId])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
     }
 
     /**
@@ -293,7 +427,7 @@ class MailPlacement
         string $target,
         ?string $remoteId,
         bool $force = false,
-    ): void {
+    ): ?Office365SyncLink {
         $current = $this->getCurrent($emailId, $account->getUserId());
 
         if ($current === null) {
@@ -302,7 +436,7 @@ class MailPlacement
                 $this->updateLink($link, $remoteId, $link->get('mailPlacement'));
             }
 
-            return;
+            return null;
         }
 
         $recorded = $link?->get('mailPlacement');
@@ -326,6 +460,8 @@ class MailPlacement
         );
 
         $this->updateLink($link, $remoteId ?? $link->getRemoteId(), $record);
+
+        return $link;
     }
 
     private function findLink(Office365Account $account, string $emailId): ?Office365SyncLink

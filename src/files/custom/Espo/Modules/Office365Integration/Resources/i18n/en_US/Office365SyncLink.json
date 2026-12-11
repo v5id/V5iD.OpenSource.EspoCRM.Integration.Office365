@@ -9,7 +9,8 @@
         "pendingAction": "Pending Action",
         "lastSyncedAt": "Last Synced",
         "lastError": "Last Error",
-        "mailPlacement": "Mail: Placed by Sync"
+        "mailPlacement": "Mail: Placed by Sync",
+        "mailRead": "Mail: Read State Last Synced"
     },
     "options": {
         "resource": {

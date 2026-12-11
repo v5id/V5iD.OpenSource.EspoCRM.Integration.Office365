@@ -8,6 +8,7 @@
         "office365MailInitialDays": "Mail: Initial Import (Days)",
         "office365MaxMessagesPerRun": "Mail: Max Messages per Run",
         "office365MailMirrorFolders": "Mail: Mirror Outlook Folders",
+        "office365MailSyncReadState": "Mail: Sync Read / Unread",
         "office365ContactFolderName": "Outlook Contact Folder",
         "office365SsoTenantRestriction": "Restrict Microsoft Sign-in to the Tenant"
     },
@@ -34,6 +35,7 @@
         "office365MaxMessagesPerRun": "Limits the work per user per sync run; the rest continues on the next run.",
         "office365ContactFolderName": "Contacts are synchronized with this dedicated Outlook folder, not the user's whole address book. Users move a contact into this folder to bring it into EspoCRM.",
         "office365SsoTenantRestriction": "Rejects Microsoft sign-ins whose token was not issued by your tenant. Keep this on.",
-        "office365MailMirrorFolders": "Keeps each user's emails where they are in Outlook. Inbox subfolders are imported into EspoCRM folders of the same name; mail moved to Deleted Items or Junk Email goes to the user's Trash; mail moved to any other folder goes to the user's Archive. Only the user's own view changes: the email record stays for other users and for the records it is linked to. Emails a user moves in EspoCRM stay where they put them."
+        "office365MailMirrorFolders": "Keeps each user's emails where they are in Outlook. Inbox subfolders are imported into EspoCRM folders of the same name; mail moved to Deleted Items or Junk Email goes to the user's Trash; mail moved to any other folder goes to the user's Archive. Only the user's own view changes: the email record stays for other users and for the records it is linked to. Emails a user moves in EspoCRM stay where they put them.",
+        "office365MailSyncReadState": "Keeps each user's read / unread state the same in EspoCRM and Outlook, both ways: reading an email in one marks it read in the other. Unread emails are shown in bold in EspoCRM."
     }
 }

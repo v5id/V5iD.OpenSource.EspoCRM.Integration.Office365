@@ -40,6 +40,10 @@
             "type": "varchar",
             "maxLength": 100
         },
+        "mailRead": {
+            "type": "varchar",
+            "maxLength": 1
+        },
         "origin": {
             "type": "enum",
             "options": [
