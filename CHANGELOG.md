@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.14 – 2026-12-11
+
+- The installable package includes LICENSE (the GNU AGPL v3) and NOTICE (copyright V5iD, Inc. and the licence
+  grant) at its root, so the licence travels with every copy. EspoCRM's installer copies only files/ into
+  EspoCRM, so the two files change nothing in an installation. The package check accepts them at the root, requires
+  them, and checks that LICENSE is the AGPL and NOTICE has a copyright line, so no release can be published without
+  them.
+
 ## 1.1.13 – 2026-12-11
 
 Fix from the review of PR #4.

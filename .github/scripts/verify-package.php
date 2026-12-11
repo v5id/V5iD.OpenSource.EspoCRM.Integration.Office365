@@ -40,7 +40,10 @@ for ($i = 0; $i < $zip->numFiles; $i++) {
     $names[] = (string) $zip->getNameIndex($i);
 }
 
-// Every entry must sit under one of the three roots the installer knows, with forward slashes and no traversal.
+// Every entry must sit under one of the three roots the installer knows, or be one of the licence files at the root,
+// with forward slashes and no traversal.
+$legalFiles = ['LICENSE', 'NOTICE'];
+
 foreach ($names as $name) {
     if (str_contains($name, '\\')) {
         $errors[] = "Entry uses a backslash: $name";
@@ -50,9 +53,26 @@ foreach ($names as $name) {
         $errors[] = "Entry escapes the package root: $name";
     }
 
-    if ($name !== 'manifest.json' && !str_starts_with($name, 'files/') && !str_starts_with($name, 'scripts/')) {
-        $errors[] = "Unexpected entry outside manifest.json, files/ and scripts/: $name";
+    if (
+        $name !== 'manifest.json' &&
+        !in_array($name, $legalFiles, true) &&
+        !str_starts_with($name, 'files/') &&
+        !str_starts_with($name, 'scripts/')
+    ) {
+        $errors[] = "Unexpected entry outside manifest.json, LICENSE, NOTICE, files/ and scripts/: $name";
     }
+}
+
+// The licence files must be complete: LICENSE is the GNU AGPL, NOTICE names the copyright holder.
+$license = (string) $zip->getFromName('LICENSE');
+$notice = (string) $zip->getFromName('NOTICE');
+
+if ($license !== '' && !str_contains($license, 'GNU AFFERO GENERAL PUBLIC LICENSE')) {
+    $errors[] = 'LICENSE does not contain the GNU Affero General Public License.';
+}
+
+if ($notice !== '' && !preg_match('/^Copyright \(C\) \d{4}/m', $notice)) {
+    $errors[] = 'NOTICE has no copyright line.';
 }
 
 // manifest.json at the root, with the fields EspoCRM reads.
@@ -101,6 +121,9 @@ if (is_array($manifest)) {
         "files/custom/Espo/Modules/$module/Binding.php",
         'scripts/AfterInstall.php',
         'scripts/BeforeUninstall.php',
+        // The licence travels with every copy of the package.
+        'LICENSE',
+        'NOTICE',
     ];
 
     foreach ($required as $file) {
