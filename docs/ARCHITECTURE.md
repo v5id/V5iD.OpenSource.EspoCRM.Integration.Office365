@@ -161,6 +161,9 @@ name that Graph documents.
   `SyncService::quickMailSync()`: under the account lock, `MailSync::hasChanges()` reads one item from the Inbox and
   Deleted Items delta links (reusable, so nothing is consumed); if there are changes, `MailSync::pull()` runs with a
   10-second limit. Nothing else (calendar, contacts, lastSyncAt) is touched; failures are logged and left to cron.
+- The page's first request only reads the baseline (no check). The response's `changedAgo` (seconds since
+  `mailChangedAt`, server clock) is compared with the page's own age (browser clock); a change that may have come after
+  the page started loading causes one reload. A revision is recorded only after its reload succeeded.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

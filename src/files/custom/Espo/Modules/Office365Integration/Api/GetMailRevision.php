@@ -29,6 +29,8 @@ use Throwable;
  *
  * Returns:
  * - revision: increases whenever a sync run changed the user's mailbox in EspoCRM; null without a connection;
+ * - changedAgo: seconds since it last increased, by the server's clock (null if never), so a page that just loaded can
+ *   tell whether the change may have come after its list was read;
  * - folders: a signature of the user's email folders (IDs and names), to rebuild the folder panel when they change;
  * - check: what the check did (unchanged, synced, locked, off, error), or throttled / null.
  *
@@ -65,11 +67,17 @@ class GetMailRevision implements Action
         }
 
         $revision = null;
+        $changedAgo = null;
 
         if ($accountId) {
-            $select = $pdo->prepare('SELECT mail_revision FROM office365_account WHERE id = ?');
+            $select = $pdo->prepare('SELECT mail_revision, mail_changed_at FROM office365_account WHERE id = ?');
             $select->execute([$accountId]);
-            $revision = (int) $select->fetchColumn();
+            [$revision, $changedAt] = $select->fetch(\PDO::FETCH_NUM) ?: [0, null];
+            $revision = (int) $revision;
+
+            if ($changedAt && ($time = strtotime($changedAt . ' UTC')) !== false) {
+                $changedAgo = max(0, time() - $time);
+            }
         }
 
         $folders = $pdo->prepare(
@@ -85,6 +93,7 @@ class GetMailRevision implements Action
 
         return ResponseComposer::json([
             'revision' => $revision,
+            'changedAgo' => $changedAgo,
             'folders' => sha1($signature),
             'check' => $check,
         ]);

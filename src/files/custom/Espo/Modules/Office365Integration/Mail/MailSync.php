@@ -170,8 +170,11 @@ class MailSync
     {
         try {
             $this->entityManager->getPDO()
-                ->prepare('UPDATE office365_account SET mail_revision = COALESCE(mail_revision, 0) + 1 WHERE id = ?')
-                ->execute([$account->getId()]);
+                ->prepare(
+                    'UPDATE office365_account SET mail_revision = COALESCE(mail_revision, 0) + 1, mail_changed_at = ? ' .
+                    'WHERE id = ?'
+                )
+                ->execute([gmdate('Y-m-d H:i:s'), $account->getId()]);
         } catch (Throwable $e) {
             $this->log->warning("Office365: could not update the mail revision of {$account->getId()}: " . $e->getMessage());
         }

@@ -89,6 +89,12 @@
             "layoutAvailabilityList": [],
             "directAccessDisabled": true
         },
+        "mailChangedAt": {
+            "type": "datetime",
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
+        },
         "mailCheckedAt": {
             "type": "datetime",
             "readOnly": true,

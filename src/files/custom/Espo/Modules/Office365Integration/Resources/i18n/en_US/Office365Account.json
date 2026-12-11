@@ -17,7 +17,8 @@
         "emailAccount": "Email Account",
         "contactFolderId": "Contact Folder ID",
         "mailRevision": "Mail Revision",
-        "mailCheckedAt": "Mail Last Checked"
+        "mailCheckedAt": "Mail Last Checked",
+        "mailChangedAt": "Mail Last Changed"
     },
     "links": {
         "user": "User",

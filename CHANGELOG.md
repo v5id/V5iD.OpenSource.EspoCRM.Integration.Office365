@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.10 – 2026-12-11
+
+Fixes from the review of PR #4.
+
+- An Email page could stay stale after it opened. Its first poll ran a check, which could sync, and the page took the
+  answer as its baseline without reloading, although its list may have been read before that sync (or before a
+  scheduled run that finished while it loaded). The first request now only reads the baseline (no check), and the
+  server also says how long ago the mail last changed (`changedAgo`; new column `mailChangedAt`, set with the
+  revision). If that change may have come after the page started loading, the list and folders are reloaded once.
+  Each side measures its own duration (the server the change's age, the browser the page's age), so differences
+  between the two clocks do not matter.
+- A reload that failed (e.g. a network error) consumed the change: the new revision was recorded before the list was
+  fetched and the failure was swallowed, so later polls saw nothing to do. The revision is now recorded only after the
+  list reloaded; a failed reload is retried quietly at the next poll.
+
 ## 1.1.9 – 2026-12-11
 
 - An open Email page follows Outlook within about 15–30 seconds instead of waiting for the 5-minute sync. Every 15
