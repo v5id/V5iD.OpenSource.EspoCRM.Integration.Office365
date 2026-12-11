@@ -18,7 +18,10 @@ a warning.
 
 ## Install
 
-1. Build the package with `php build.php` (or download a release). This creates `build/office365-integration-<version>.zip`.
+1. Download `office365-integration-<version>.zip` from the
+   [latest release](https://github.com/v5id/V5iD.OpenSource.EspoCRM.Integration.Office365/releases/latest)
+   (under **Assets**; do not use GitHub's "Source code" archives, they are not installable). To build it yourself,
+   run `php build.php`, which creates `build/office365-integration-<version>.zip`.
 2. In EspoCRM go to **Administration > Extensions**, upload the zip and click **Install**.
 3. Create the Entra ID app registration: see [docs/ENTRA_SETUP.md](docs/ENTRA_SETUP.md). The redirect URIs to register
    are shown on the setup page.
@@ -95,6 +98,26 @@ composer install && vendor/bin/phpunit              # unit tests
 ESPOCRM_DIR=/path/to/espocrm phpunit                # or run with an EspoCRM install's vendor (Guzzle, Symfony Mime)
 php build.php                                       # build the extension package
 ```
+
+### Releasing
+
+Push a version tag; the [Release workflow](.github/workflows/release.yml) does the rest:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+It runs the unit tests on PHP 8.3 and 8.4 against the tagged commit, builds the package with the tag's version, and
+creates the GitHub release `v1.0.0` with `office365-integration-1.0.0.zip` and its `.sha256` checksum attached. The
+release notes are the `## 1.0.0` section of `CHANGELOG.md` (GitHub's generated notes if there is none). Tags with a
+suffix, such as `v1.0.0-beta.1`, become pre-releases. If the tests fail, no release is created; to retry, run the
+workflow from the Actions tab and enter the tag.
+
+Before tagging, bump `version` in `src/manifest.json` and add the `CHANGELOG.md` entry, so local builds match. The
+workflow warns, but does not fail, if the manifest version differs from the tag.
+
+Every push to `main` and every pull request runs the same tests and builds a test package, downloadable from the
+workflow run's **Artifacts** for 14 days.
 
 Source layout: `src/manifest.json`, `src/files/` (copied over the EspoCRM root on install) and `src/scripts/` (install
 hooks). The PHP module is in `src/files/custom/Espo/Modules/Office365Integration`, the client code in
