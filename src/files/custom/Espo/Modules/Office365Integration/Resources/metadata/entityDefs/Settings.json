@@ -74,6 +74,10 @@
             "max": 2000,
             "default": 200
         },
+        "office365MailSyncDeletions": {
+            "type": "bool",
+            "default": true
+        },
         "office365ContactFolderName": {
             "type": "varchar",
             "maxLength": 100,

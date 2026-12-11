@@ -27,7 +27,9 @@
                 {
                     "name": "office365MaxMessagesPerRun"
                 },
-                false
+                {
+                    "name": "office365MailSyncDeletions"
+                }
             ]
         ]
     },

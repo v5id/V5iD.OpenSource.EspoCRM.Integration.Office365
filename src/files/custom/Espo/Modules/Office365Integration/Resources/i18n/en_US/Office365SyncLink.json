@@ -8,12 +8,14 @@
         "origin": "Origin",
         "pendingAction": "Pending Action",
         "lastSyncedAt": "Last Synced",
-        "lastError": "Last Error"
+        "lastError": "Last Error",
+        "mailTrashed": "Moved to Trash by Sync"
     },
     "options": {
         "resource": {
             "calendar": "Calendar",
-            "contacts": "Contacts"
+            "contacts": "Contacts",
+            "mail": "Mail"
         },
         "origin": {
             "espo": "EspoCRM",

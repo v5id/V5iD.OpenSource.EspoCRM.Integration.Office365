@@ -30,6 +30,9 @@
         "office365MaxMessagesPerRun": {
             "level": "admin"
         },
+        "office365MailSyncDeletions": {
+            "level": "admin"
+        },
         "office365ContactFolderName": {
             "level": "admin"
         },

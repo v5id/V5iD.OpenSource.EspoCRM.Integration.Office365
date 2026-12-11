@@ -124,6 +124,14 @@ class Office365Config
         return max(10, min(2000, (int) ($this->config->get('office365MaxMessagesPerRun') ?? 200)));
     }
 
+    /**
+     * Whether an email deleted in Outlook is moved to the user's Trash in EspoCRM.
+     */
+    public function isMailDeletionSyncEnabled(): bool
+    {
+        return (bool) ($this->config->get('office365MailSyncDeletions') ?? true);
+    }
+
     public function getMailInitialDays(): int
     {
         return max(0, min(365, (int) ($this->config->get('office365MailInitialDays') ?? 7)));

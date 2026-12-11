@@ -32,7 +32,8 @@ use Throwable;
  * (newest received time of a completed page). When Graph invalidates the cursor, a new round starts from the
  * watermark rather than from "today minus N days", so mail received during a long pause is not skipped.
  *
- * Deletions in Outlook are not propagated: EspoCRM keeps its archived copy.
+ * Deletions in Outlook (when enabled) move the email to the user's Trash in EspoCRM; see MailRemovals. For that, Deleted
+ * Items is walked with a delta of its own, and messages leaving Inbox / Sent Items (`@removed`) are checked.
  */
 class MailSync
 {
@@ -42,6 +43,9 @@ class MailSync
     private const WATERMARK_OVERLAP_HOURS = 24;
 
     private const SELECT = 'id,internetMessageId,isDraft,receivedDateTime,sentDateTime,subject,from';
+
+    /** Well-known name of the folder watched for deletions; never imported. */
+    private const DELETED_ITEMS = 'deleteditems';
 
     /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
@@ -58,6 +62,7 @@ class MailSync
     public function __construct(
         private EntityManager $entityManager,
         private MailImporter $importer,
+        private MailRemovals $removals,
         private Office365Config $config,
         private Log $log,
     ) {}
@@ -82,6 +87,12 @@ class MailSync
 
             $budget -= $work;
             $imported += $count;
+        }
+
+        // Last, so imports come first when the budget is short. Runs after the folders above have been read, so a
+        // message moved back from Deleted Items is seen in its folder in the same run.
+        if ($budget > 0 && $this->config->isMailDeletionSyncEnabled()) {
+            $this->pullFolder($account, $client, self::DELETED_ITEMS, $budget, $lease);
         }
 
         return $imported;
@@ -125,6 +136,8 @@ class MailSync
         }
 
         $since = (string) $state['since'];
+        $isDeletedItems = $folder === self::DELETED_ITEMS;
+        $watchRemovals = !$isDeletedItems && $this->config->isMailDeletionSyncEnabled();
         $work = 0;
         $skipped = 0;
         $imported = 0;
@@ -159,7 +172,21 @@ class MailSync
             $newest = $state['watermark'] ?? null;
 
             foreach ($page['value'] ?? [] as $item) {
-                if (!is_array($item) || isset($item['@removed'])) {
+                if (!is_array($item)) {
+                    continue;
+                }
+
+                if (isset($item['@removed'])) {
+                    // Left the folder: deleted, or moved elsewhere. Only messages tracked by a link are looked up.
+                    // Leaving Deleted Items needs nothing: a restored message is seen in its new folder.
+                    if ($watchRemovals) {
+                        $lease?->renew();
+
+                        if ($this->removals->onRemoved($account, $client, (string) ($item['id'] ?? ''))) {
+                            $work++;
+                        }
+                    }
+
                     continue;
                 }
 
@@ -182,6 +209,12 @@ class MailSync
                 }
 
                 if (!empty($item['isDraft'])) {
+                    continue;
+                }
+
+                if ($isDeletedItems) {
+                    $this->removals->onDeletedItem($account, $client, $item);
+
                     continue;
                 }
 
@@ -260,6 +293,9 @@ class MailSync
             $verify = $existing === MailImporter::EXISTING_VERIFY;
 
             if (!$verify && $existing !== MailImporter::EXISTING_NONE) {
+                // Already in the user's mailbox in EspoCRM (or just shared with them).
+                $this->recordCopy($account, $internetMessageId, $id);
+
                 return false;
             }
         }
@@ -275,12 +311,18 @@ class MailSync
                     $this->logMismatch($account, $id);
                 }
 
+                if ($result === MailImporter::EXISTING_LINKED) {
+                    $this->recordCopy($account, $internetMessageId, $id);
+                }
+
                 if ($result !== MailImporter::EXISTING_NONE) {
                     return false;
                 }
             }
 
-            $this->importer->import($mime, $account->getUserId());
+            $email = $this->importer->import($mime, $account->getUserId());
+
+            $this->recordCopy($account, $internetMessageId, $id, $email?->getId());
         } catch (AuthException $e) {
             // No token: stop before the page is marked done, so these messages are retried after reconnecting.
             throw $e;
@@ -302,6 +344,29 @@ class MailSync
         }
 
         return true;
+    }
+
+    /**
+     * Remember which Graph item an email came from, so a deletion in Outlook can be traced back to it.
+     * A failure here must not fail the import (the message would be downloaded again next run).
+     */
+    private function recordCopy(
+        Office365Account $account,
+        string $internetMessageId,
+        string $remoteId,
+        ?string $emailId = null,
+    ): void {
+        try {
+            $emailId ??= $internetMessageId !== '' ? $this->importer->findIdByMessageId($internetMessageId) : null;
+
+            if ($emailId) {
+                $this->removals->recordCopy($account, $emailId, $remoteId);
+            }
+        } catch (PDOException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            $this->log->warning("Office365: could not track message $remoteId: " . $e->getMessage());
+        }
     }
 
     private function getInitialSince(Office365Account $account): string

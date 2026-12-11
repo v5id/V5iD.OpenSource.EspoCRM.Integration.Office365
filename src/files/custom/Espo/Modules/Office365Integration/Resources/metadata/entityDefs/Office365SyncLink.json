@@ -8,7 +8,8 @@
             "type": "enum",
             "options": [
                 "calendar",
-                "contacts"
+                "contacts",
+                "mail"
             ],
             "maxLength": 16
         },
@@ -34,6 +35,10 @@
         "remoteSeriesId": {
             "type": "varchar",
             "maxLength": 255
+        },
+        "mailTrashed": {
+            "type": "bool",
+            "default": false
         },
         "origin": {
             "type": "enum",

@@ -7,6 +7,7 @@
         "office365MailFolders": "Mail Folders to Import",
         "office365MailInitialDays": "Mail: Initial Import (Days)",
         "office365MaxMessagesPerRun": "Mail: Max Messages per Run",
+        "office365MailSyncDeletions": "Mail: Move Deleted Emails to Trash",
         "office365ContactFolderName": "Outlook Contact Folder",
         "office365SsoTenantRestriction": "Restrict Microsoft Sign-in to the Tenant"
     },
@@ -32,6 +33,7 @@
         "office365MailInitialDays": "When a user connects, mail received in this many days is imported (unless the user picks a date).",
         "office365MaxMessagesPerRun": "Limits the work per user per sync run; the rest continues on the next run.",
         "office365ContactFolderName": "Contacts are synchronized with this dedicated Outlook folder, not the user's whole address book. Users move a contact into this folder to bring it into EspoCRM.",
-        "office365SsoTenantRestriction": "Rejects Microsoft sign-ins whose token was not issued by your tenant. Keep this on."
+        "office365SsoTenantRestriction": "Rejects Microsoft sign-ins whose token was not issued by your tenant. Keep this on.",
+        "office365MailSyncDeletions": "When a user deletes an imported email in Outlook, it is moved to that user's Trash in EspoCRM. The email record itself is kept (other users and linked records are not affected) and can be restored from Trash. Restoring the message in Outlook also restores it in EspoCRM."
     }
 }

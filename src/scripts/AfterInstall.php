@@ -94,6 +94,7 @@ class AfterInstall
             'office365MailFolders' => ['inbox', 'sentitems'],
             'office365MailInitialDays' => 7,
             'office365MaxMessagesPerRun' => 200,
+            'office365MailSyncDeletions' => true,
             'office365ContactFolderName' => 'EspoCRM',
             'office365SsoTenantRestriction' => true,
         ];

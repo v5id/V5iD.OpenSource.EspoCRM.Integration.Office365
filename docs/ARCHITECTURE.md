@@ -109,6 +109,20 @@ name that Graph documents.
 - New messages are fetched as MIME (`/messages/{id}/$value`) and imported through `Espo\Core\Mail\Importer`.
 - Work per run (every message examined, not only imports) is capped by **Max Messages per Run**, and pages are
   requested no larger than the remaining budget; the next run continues from the saved `nextLink`.
+- Deletions (`Mail\MailRemovals`, setting **Move Deleted Emails to Trash**, on by default): Deleted Items has a delta
+  cursor of its own (`mail.deleteditems`, same cut-off). Each imported or recognized message gets an
+  `Office365SyncLink` (`resource` = `mail`, target = the Email, `remoteId` = the Graph ID of the user's copy).
+  - A message in Deleted Items whose Message-ID is an email in the user's EspoCRM mailbox, and `@removed` from Inbox /
+    Sent Items for a linked message, are both checked with `GET /me/messages?$filter=internetMessageId eq '…'`: if a
+    copy exists in any folder other than Deleted Items (a move, e.g. to Archive), nothing changes and the link follows
+    that copy; otherwise the email is moved to the user's Trash (`email_user.inTrash`, as EspoCRM's own Move to Trash)
+    and the link is marked `mailTrashed`. Emails in group folders are never touched; nothing is deleted.
+  - A message seen again in Inbox / Sent Items (moved back out of Deleted Items) takes its email out of Trash, only if
+    the link says the sync put it there. A user's own Trash in EspoCRM is never undone, and an email the user takes out
+    of Trash is not trashed again for the same Outlook copy.
+  - Deleted Items needs no earlier link, so mail deleted before this feature existed is also trashed, as long as it is
+    still in Deleted Items. Mail that was permanently deleted (or emptied from Deleted Items) before the feature was
+    installed cannot be traced and stays.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.
