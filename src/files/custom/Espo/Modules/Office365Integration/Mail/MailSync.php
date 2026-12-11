@@ -1,7 +1,7 @@
 <?php
 /*
  * V5iD Office 365 Integration for EspoCRM
- * Copyright (C) 2026 V5iD
+ * Copyright (C) 2026 V5iD, Inc.
  *
  * This program is free software: you can redistribute it and/or modify it under the terms of the
  * GNU Affero General Public License as published by the Free Software Foundation, either version 3
@@ -61,6 +61,9 @@ class MailSync
      */
     private const MAX_SECONDS = 30;
 
+    /** Messages imported in the current run, counted as they are imported (see pull()). */
+    private int $importedThisRun = 0;
+
     /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
      * receivedDateTime $filter, for which Graph returns at most 5,000 messages in total, so they are rebuilt once.
@@ -92,11 +95,100 @@ class MailSync
      * @throws AuthException
      * @throws LeaseLostException
      */
-    public function pull(Office365Account $account, GraphClient $client, ?Lease $lease = null): int
+    public function pull(
+        Office365Account $account,
+        GraphClient $client,
+        ?Lease $lease = null,
+        ?int $maxSeconds = null,
+    ): int {
+        $this->importedThisRun = 0;
+        $this->placement->takeChanges();
+        $this->folders->takeChanges();
+
+        try {
+            return $this->pullAll($account, $client, $lease, $maxSeconds ?? self::MAX_SECONDS);
+        } finally {
+            // Also after an error: what was changed before it is in EspoCRM.
+            $changes = $this->importedThisRun + $this->placement->takeChanges() + $this->folders->takeChanges();
+
+            if ($changes > 0) {
+                $this->bumpRevision($account);
+            }
+        }
+    }
+
+    /**
+     * Whether Outlook has mail changes the sync has not taken in: a new, moved, deleted or re-read message in the Inbox,
+     * or a change in Deleted Items. Reads one item from each folder's saved delta link, which is not used up (the sync
+     * reads it again). Costs two small requests; a folder without a finished round counts as changed.
+     *
+     * @throws AuthException
+     * @throws GraphException
+     */
+    public function hasChanges(Office365Account $account, GraphClient $client): bool
+    {
+        $folders = ['inbox'];
+
+        if ($this->config->isMailFolderMirrorEnabled()) {
+            $folders[] = 'deleteditems';
+        }
+
+        foreach ($folders as $folder) {
+            $state = $account->getSyncState('mail.' . $folder);
+
+            if (
+                ($state['v'] ?? 1) < self::STATE_VERSION ||
+                !empty($state['nextLink']) ||
+                empty($state['deltaLink'])
+            ) {
+                return true;
+            }
+
+            try {
+                $page = $client->get((string) $state['deltaLink'], [], ['Prefer' => 'odata.maxpagesize=1']);
+            } catch (GraphException $e) {
+                if ($e->isSyncStateInvalid()) {
+                    return true;
+                }
+
+                throw $e;
+            }
+
+            if (!empty($page['value']) || !empty($page['@odata.nextLink'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Tell open Email pages that the user's mailbox in EspoCRM changed (see Api\GetMailRevision). A column of its own,
+     * written with a single statement, so the run's own save of the account cannot overwrite it.
+     */
+    private function bumpRevision(Office365Account $account): void
+    {
+        try {
+            $this->entityManager->getPDO()
+                ->prepare(
+                    'UPDATE office365_account SET mail_revision = COALESCE(mail_revision, 0) + 1, mail_changed_at = ? ' .
+                    'WHERE id = ?'
+                )
+                ->execute([gmdate('Y-m-d H:i:s'), $account->getId()]);
+        } catch (Throwable $e) {
+            $this->log->warning("Office365: could not update the mail revision of {$account->getId()}: " . $e->getMessage());
+        }
+    }
+
+    /**
+     * @throws AuthException
+     * @throws LeaseLostException
+     */
+    private function pullAll(Office365Account $account, GraphClient $client, ?Lease $lease, int $maxSeconds): int
     {
         // The budget limits work (messages examined), not only imports.
         $budget = $this->config->getMaxMessagesPerRun();
-        $deadline = time() + self::MAX_SECONDS;
+        $deadline = time() + $maxSeconds;
         $imported = 0;
         $mirror = $this->config->isMailFolderMirrorEnabled();
         $folders = $this->config->getMailFolders();
@@ -309,6 +401,7 @@ class MailSync
 
                 if ($this->processMessage($account, $client, $item, $target)) {
                     $imported++;
+                    $this->importedThisRun++;
                 }
             }
 

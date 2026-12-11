@@ -150,6 +150,20 @@ name that Graph documents.
   message re-sent unchanged never overwrites a change made in EspoCRM. Each run then finds links whose
   `email_user.isRead` differs from `mailRead` (EspoCRM changed it) and sends `PATCH /me/messages/{id}` with `isRead`,
   up to 50 per run. Cursor format 3 (`isRead` selected) rebuilt the older cursors once.
+- Page refresh: a mail run that changed the user's mailbox in EspoCRM (imports, moves, read state, folders; counted by
+  `MailSync`, `MailPlacement`, `MailFolders`) increases `Office365Account.mailRevision` with one `UPDATE`, also when
+  the run fails part-way. `GET Office365/mailRevision` returns it with a signature of the user's email folders (never an
+  error; null without a connection). The Email list (`client/.../views/email/list.js`) polls it every 20 seconds while
+  the tab is visible and reloads the list, or rebuilds the folder panel, when they change; not while emails are
+  selected or a dialog is open.
+- Quick check (1.1.9): the page polls `GET Office365/mailRevision?check=1` every 15 seconds. The endpoint claims the
+  account's check slot (`mailCheckedAt`, one conditional `UPDATE`, 15 seconds) and calls
+  `SyncService::quickMailSync()`: under the account lock, `MailSync::hasChanges()` reads one item from the Inbox and
+  Deleted Items delta links (reusable, so nothing is consumed); if there are changes, `MailSync::pull()` runs with a
+  10-second limit. Nothing else (calendar, contacts, lastSyncAt) is touched; failures are logged and left to cron.
+- The page's first request only reads the baseline (no check). The response's `changedAgo` (seconds since
+  `mailChangedAt`, server clock) is compared with the page's own age (browser clock); a change that may have come after
+  the page started loading causes one reload. A revision is recorded only after its reload succeeded.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

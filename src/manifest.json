@@ -1,10 +1,10 @@
 {
     "name": "Microsoft 365 Integration",
     "module": "Office365Integration",
-    "version": "1.1.7",
+    "version": "1.1.14",
     "acceptableVersions": [">=9.3.0"],
     "php": [">=8.3.0"],
     "releaseDate": "2026-12-10",
-    "author": "V5iD",
+    "author": "V5iD, Inc.",
     "description": "Microsoft 365 mail, calendar and contact sync for EspoCRM with per-user delegated OAuth, plus Microsoft Entra ID sign-in. Open source, AGPL-3.0."
 }

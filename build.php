@@ -1,11 +1,21 @@
 <?php
 /*
+ * V5iD Office 365 Integration for EspoCRM
+ * Copyright (C) 2026 V5iD, Inc.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU Affero General Public License as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version. See the LICENSE file for details.
+ */
+/*
  * Builds the installable EspoCRM extension package:
  *   php build.php                    -> build/office365-integration-<version>.zip  (version from src/manifest.json)
  *   php build.php --version=1.0.0    -> build/office365-integration-1.0.0.zip      (overrides the manifest version;
  *                                                                                   used by the release workflow)
  *
- * The package root holds manifest.json, files/ (copied over the EspoCRM root) and scripts/.
+ * The package root holds manifest.json, files/ (copied over the EspoCRM root) and scripts/, plus LICENSE (the GNU AGPL)
+ * and NOTICE (copyright and licence), so the licence travels with every copy. EspoCRM's installer reads manifest.json
+ * and scripts/ and copies files/ only; LICENSE and NOTICE stay in the uploaded package.
  */
 
 declare(strict_types=1);
@@ -55,6 +65,16 @@ if ($zip->open($target, ZipArchive::CREATE) !== true) {
 $zip->addFromString('manifest.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 
 $count = 0;
+
+foreach (['LICENSE', 'NOTICE'] as $legal) {
+    if (!is_file("$root/$legal")) {
+        fwrite(STDERR, "$legal is missing from the repository root.\n");
+        exit(1);
+    }
+
+    $zip->addFile("$root/$legal", $legal);
+    $count++;
+}
 
 foreach (['files', 'scripts'] as $dir) {
     $base = "$src/$dir";

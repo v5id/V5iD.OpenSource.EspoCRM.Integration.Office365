@@ -1,5 +1,80 @@
 # Changelog
 
+## 1.1.14 – 2026-12-11
+
+- The installable package includes LICENSE (the GNU AGPL v3) and NOTICE (copyright V5iD, Inc. and the licence
+  grant) at its root, so the licence travels with every copy. EspoCRM's installer copies only files/ into
+  EspoCRM, so the two files change nothing in an installation. The package check accepts them at the root, requires
+  them, and checks that LICENSE is the AGPL and NOTICE has a copyright line, so no release can be published without
+  them.
+
+## 1.1.13 – 2026-12-11
+
+Fix from the review of PR #4.
+
+- The catch-up refresh after the page's first answer (1.1.10) did not wait while emails were selected or a dialog was
+  open, unlike every other refresh, so the list could reload under the user. It now waits too: the baseline stays
+  unrecorded, the next poll asks again, and the list reloads once the user is done. (While it waits, polls only read
+  the revision; checks of the mailbox resume after the refresh.)
+
+## 1.1.12 – 2026-12-11
+
+- The copyright holder is named in full, "V5iD, Inc.", in every file's notice, in NOTICE and in the README, and as
+  the author in the extension manifest (shown in EspoCRM's list of extensions). No change to how the extension works.
+
+## 1.1.11 – 2026-12-11
+
+Copyright and licence notices; no change to how the extension works.
+
+- Every source file carries the same notice: "Copyright (C) 2026 V5iD" and the AGPL v3-or-later grant, pointing to
+  LICENSE. Added to the build script, the package check, the test bootstrap, the unit tests and both GitHub workflows,
+  which had none; the JavaScript files' short form was replaced by the full notice the PHP files use.
+- New NOTICE file with the copyright, the licence grant, the warranty disclaimer and the trademark note; the README's
+  License section names the copyright holder.
+- LICENSE stays the unmodified GNU AGPL v3 text, as the licence requires.
+- New .gitattributes keeps text files with LF line endings on every platform, so an editor on Windows cannot turn a
+  file into an all-lines-changed diff.
+
+## 1.1.10 – 2026-12-11
+
+Fixes from the review of PR #4.
+
+- An Email page could stay stale after it opened. Its first poll ran a check, which could sync, and the page took the
+  answer as its baseline without reloading, although its list may have been read before that sync (or before a
+  scheduled run that finished while it loaded). The first request now only reads the baseline (no check), and the
+  server also says how long ago the mail last changed (`changedAgo`; new column `mailChangedAt`, set with the
+  revision). If that change may have come after the page started loading, the list and folders are reloaded once.
+  Each side measures its own duration (the server the change's age, the browser the page's age), so differences
+  between the two clocks do not matter.
+- A reload that failed (e.g. a network error) consumed the change: the new revision was recorded before the list was
+  fetched and the failure was swallowed, so later polls saw nothing to do. The revision is now recorded only after the
+  list reloaded; a failed reload is retried quietly at the next poll.
+
+## 1.1.9 – 2026-12-11
+
+- An open Email page follows Outlook within about 15–30 seconds instead of waiting for the 5-minute sync. Every 15
+  seconds, while the tab is visible, the page asks the server to check the mailbox: two small Graph requests read one
+  item from the saved Inbox and Deleted Items delta links (which are not used up). If Outlook has changes, the mail
+  sync runs right away for that user, for at most 10 seconds, under the same lock as the scheduled run; the page then
+  reloads. Calendar and contacts stay on the scheduled run. At most one check per user runs every 15 seconds,
+  however many pages are open (new column `mailCheckedAt`, claimed with one statement). A failed check is left to the
+  scheduled run and never shown as an error.
+- In 1.1.8 the page reloaded only after a scheduled run (every 5 minutes) had changed something, so watching the page
+  for a few minutes often showed nothing. Each check is now logged in the browser console (verbose level) as
+  `[Microsoft 365] mail check: …`, and the response says what the check did (`unchanged`, `synced`, `locked`,
+  `throttled`, `off`, `error`).
+
+## 1.1.8 – 2026-12-11
+
+- The Email page refreshes itself when the Microsoft 365 sync changes the user's mail: mail imported, moved, deleted,
+  junked, archived, or read / unread in Outlook shows up without reloading the page, usually within 20 seconds of the
+  sync run. EspoCRM's list only reloaded when the user navigated. The page asks the new `GET Office365/mailRevision`
+  every 20 seconds while the tab is visible (two small queries) and reloads the list in place (same folder, filter,
+  and as many emails as were shown) and the unread counts when a sync run changed something; the folder panel is
+  rebuilt when folders were created, renamed or removed. A refresh waits while emails are selected or a dialog is open.
+- Each sync run that changes a user's mail in EspoCRM increases a counter on their connection (new column
+  `mailRevision`, written on its own like `backfillState`).
+
 ## 1.1.7 – 2026-12-10
 
 Fix from the review of 1.1.6 (PR #3).

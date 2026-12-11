@@ -15,7 +15,10 @@
         "errorCount": "Consecutive Errors",
         "oAuthAccount": "OAuth Account",
         "emailAccount": "Email Account",
-        "contactFolderId": "Contact Folder ID"
+        "contactFolderId": "Contact Folder ID",
+        "mailRevision": "Mail Revision",
+        "mailCheckedAt": "Mail Last Checked",
+        "mailChangedAt": "Mail Last Changed"
     },
     "links": {
         "user": "User",
