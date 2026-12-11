@@ -1,0 +1,11 @@
+{
+    "labels": {
+        "Microsoft 365": "Microsoft 365",
+        "Microsoft 365 Setup": "Microsoft 365 Setup",
+        "Connected Accounts": "Connected Accounts"
+    },
+    "descriptions": {
+        "office365Setup": "Connect EspoCRM to a Microsoft Entra ID app registration: mail, calendar and contact sync, and Microsoft sign-in.",
+        "office365Accounts": "Users who connected their Microsoft 365 account, with sync status and errors."
+    }
+}

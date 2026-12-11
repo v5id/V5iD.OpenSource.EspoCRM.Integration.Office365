@@ -1,0 +1,53 @@
+[
+    {
+        "label": "",
+        "rows": [
+            [
+                {
+                    "name": "user"
+                },
+                {
+                    "name": "status"
+                }
+            ],
+            [
+                {
+                    "name": "msEmail"
+                },
+                {
+                    "name": "msDisplayName"
+                }
+            ],
+            [
+                {
+                    "name": "syncMail"
+                },
+                {
+                    "name": "syncCalendar"
+                }
+            ],
+            [
+                {
+                    "name": "syncContacts"
+                },
+                {
+                    "name": "mailFetchSince"
+                }
+            ],
+            [
+                {
+                    "name": "connectedAt"
+                },
+                {
+                    "name": "lastSyncAt"
+                }
+            ],
+            [
+                {
+                    "name": "lastError",
+                    "fullWidth": true
+                }
+            ]
+        ]
+    }
+]

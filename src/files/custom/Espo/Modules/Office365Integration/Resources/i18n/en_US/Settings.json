@@ -1,0 +1,37 @@
+{
+    "fields": {
+        "office365AllowedFeatures": "Features Users May Enable",
+        "office365CalendarEntityTypes": "Calendar Record Types",
+        "office365CalendarPastDays": "Calendar: Days in the Past",
+        "office365CalendarFutureDays": "Calendar: Days in the Future",
+        "office365MailFolders": "Mail Folders to Import",
+        "office365MailInitialDays": "Mail: Initial Import (Days)",
+        "office365MaxMessagesPerRun": "Mail: Max Messages per Run",
+        "office365ContactFolderName": "Outlook Contact Folder",
+        "office365SsoTenantRestriction": "Restrict Microsoft Sign-in to the Tenant"
+    },
+    "options": {
+        "office365AllowedFeatures": {
+            "Mail": "Mail",
+            "Calendar": "Calendar",
+            "Contacts": "Contacts"
+        },
+        "office365MailFolders": {
+            "inbox": "Inbox",
+            "sentitems": "Sent Items"
+        },
+        "office365CalendarEntityTypes": {
+            "Meeting": "Meetings",
+            "Call": "Calls"
+        }
+    },
+    "tooltips": {
+        "office365CalendarEntityTypes": "EspoCRM records of these types assigned to a user are pushed to their Outlook calendar. Events created in Outlook always arrive as Meetings.",
+        "office365CalendarPastDays": "How far back the Outlook calendar is synchronized.",
+        "office365CalendarFutureDays": "How far ahead the Outlook calendar is synchronized.",
+        "office365MailInitialDays": "When a user connects, mail received in this many days is imported (unless the user picks a date).",
+        "office365MaxMessagesPerRun": "Limits the work per user per sync run; the rest continues on the next run.",
+        "office365ContactFolderName": "Contacts are synchronized with this dedicated Outlook folder, not the user's whole address book. Users move a contact into this folder to bring it into EspoCRM.",
+        "office365SsoTenantRestriction": "Rejects Microsoft sign-ins whose token was not issued by your tenant. Keep this on."
+    }
+}

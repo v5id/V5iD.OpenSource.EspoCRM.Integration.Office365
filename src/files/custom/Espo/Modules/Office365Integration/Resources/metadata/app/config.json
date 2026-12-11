@@ -1,0 +1,40 @@
+{
+    "params": {
+        "office365TenantId": {
+            "level": "admin"
+        },
+        "office365ClientId": {
+            "level": "admin"
+        },
+        "office365OAuthProviderId": {
+            "level": "admin"
+        },
+        "office365AllowedFeatures": {
+            "level": "admin"
+        },
+        "office365CalendarEntityTypes": {
+            "level": "admin"
+        },
+        "office365CalendarPastDays": {
+            "level": "admin"
+        },
+        "office365CalendarFutureDays": {
+            "level": "admin"
+        },
+        "office365MailFolders": {
+            "level": "admin"
+        },
+        "office365MailInitialDays": {
+            "level": "admin"
+        },
+        "office365MaxMessagesPerRun": {
+            "level": "admin"
+        },
+        "office365ContactFolderName": {
+            "level": "admin"
+        },
+        "office365SsoTenantRestriction": {
+            "level": "admin"
+        }
+    }
+}

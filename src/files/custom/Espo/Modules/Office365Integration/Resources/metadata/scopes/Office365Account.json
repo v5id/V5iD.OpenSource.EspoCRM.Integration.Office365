@@ -1,0 +1,14 @@
+{
+    "entity": true,
+    "acl": false,
+    "object": false,
+    "layouts": false,
+    "tab": false,
+    "customizable": false,
+    "importable": false,
+    "notifications": false,
+    "stream": false,
+    "disabled": false,
+    "module": "Office365Integration",
+    "isCustom": false
+}

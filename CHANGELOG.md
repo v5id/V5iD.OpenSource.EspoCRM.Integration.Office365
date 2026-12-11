@@ -1,0 +1,320 @@
+# Changelog
+
+## 0.1.20 – 2026-12-10
+
+Fix from the post-0.1.19 review of PR #1.
+
+- Calendar and Contacts: switching the feature on (or connecting) now queues all of the user's existing records.
+  Before, only the first 5,000 contacts and the first 2,000 calls and 2,000 meetings were queued, and the rest were
+  never synced unless edited. The pass is resumable: up to 500 records are queued at once, then each sync run
+  queues the next 500, in ID order, until every record has been seen. Records already linked are skipped. A link
+  removed on purpose after the pass (e.g. the contact was deleted in Outlook) is not brought back.
+- The pass's cursor is stored in a new column, `backfillState`, written on its own. That way a sync run that saves its
+  copy of the account at the same time cannot erase it. The column is added when the extension is upgraded.
+
+## 0.1.19 – 2026-12-10
+
+Fixes from the post-0.1.18 review of PR #1.
+
+Security
+- Mail: a user's own copy is linked to a stored email only if it already shows every Bcc recipient the stored email
+  holds. A delivered copy does not list the sender's Bcc recipients, so linking a To/Cc recipient to the sender's
+  record (e.g. an email sent from EspoCRM) would have shown them through EspoCRM's Bcc field. A sender's copy may
+  still be linked to a recipient-side record.
+- Mail: the content check compares the stored plain-text body as stored. EspoCRM derives plain text from the HTML
+  when none was stored, so a genuine copy of an HTML-only email never matched (this failed safe, but stopped
+  legitimate sharing).
+
+User page
+- Disconnect is offered for every stored connection, including one in Error after Microsoft rejected its token, and
+  also while the integration is not configured. Previously it was shown only for Connected.
+
+Contacts
+- When the administrator changes the contact folder name, each user's managed Outlook folder is renamed on the next
+  sync, once. If Outlook refuses the rename (e.g. a folder with that name exists), the folder keeps its name and keeps
+  being synced. The user's page now shows the name of the folder that is actually synced, including after a user
+  renames it in Outlook.
+
+## 0.1.18 – 2026-12-10
+
+Fix from the post-0.1.17 review of PR #1.
+
+- A CRM edit can no longer be lost to a push that runs between queueing and the record write. Since 0.1.17 a save of
+  an existing record queues its push before the record is written, and EspoCRM does not wrap a save in a transaction,
+  so a push in that gap sent the old values and cleared the queue; the new values were then never sent. The save now
+  queues again after the write: the push either completes before that, and the edit is queued again, or finds a
+  newer revision and leaves the work queued. The early queueing stays, because it serializes local saves with
+  incoming writes. This applies to meetings, calls and contacts, including the new owner's copy on reassignment.
+
+## 0.1.17 – 2026-12-10
+
+Fixes from the post-0.1.16 review of PR #1.
+
+- Incoming writes from Outlook are serialized with local saves, so a CRM edit always wins. The write runs in a
+  transaction that locks the record's sync links. It is skipped if any of them has work queued, or if this link's
+  revision changed, and it re-reads the record under the lock. Local saves of existing records now queue their push
+  in `beforeSave`, before the record is written, so a save made during an incoming write waits for it and writes its
+  own changes on top. This covers calendar updates, recurring-series updates, contact updates, and the writes into
+  existing records matched by iCalUId or email address. Previously a CRM edit saved after the sync's check was
+  overwritten by the older Outlook data, and then pushed with it.
+- Mail: the delta is no longer filtered by date. A filtered messages delta returns at most 5,000 messages, so a large
+  history import could stop short and still store a complete cursor. The import cut-off is now applied locally. Older
+  messages cost only their metadata and are capped at 2,000 per run, separately from the import budget. Cursors from
+  earlier versions are rebuilt once from the original cut-off; already imported messages are recognized by
+  Message-ID. After a cursor reset, the restart point advances only from a completed round, because pages arrive in
+  no particular order.
+
+## 0.1.16 – 2026-12-10
+
+Fixes from the post-0.1.15 review of PR #1.
+
+- Import: a new Outlook event or contact is imported only if the user may create meetings or contacts in EspoCRM
+  (scope-level create permission). Otherwise it is skipped, including when an existing match was rejected.
+- Calendar: when an all-day Outlook event updates a Call (Calls have no all-day mode), the start and end are written
+  only if the user may edit them, the same as every other field.
+- Connecting: storing a new sign-in state with its generation bump, and consuming the state with capture of the
+  resulting generation, each happen in one transaction under the account row lock. A disconnect or newer sign-in
+  between those steps could otherwise give a cancelled callback a current generation. The state's expiry and verifier
+  are read under the same lock.
+- Development: `composer.json` requires `zbateson/mail-mime-parser` (^3.0, the parser EspoCRM bundles) for the
+  standalone test setup.
+
+## 0.1.15 – 2026-12-10
+
+Fixes from the post-0.1.14 review of PR #1.
+
+Security
+- Mail: the content check before sharing an existing email now compares the full HTML with all markup and attributes
+  (link targets, image sources), the plain-text part, the To and Cc recipients and every attachment. Only inline-image
+  `cid:` references, which EspoCRM rewrites, are compared by the referenced image's SHA-256. Comparing visible text
+  alone let a forged copy with a predictable link label match an email whose link held a secret.
+- Export: before sending a contact or meeting to a user's mailbox, their current read permission is checked. If they
+  may no longer read it, nothing is sent and the mapping is retired. Fields they may not read (field-level
+  permissions) are left out of what is sent. Fields they may not edit are not written from their mailbox. A new
+  contact's company is matched only to an account the user may read.
+- Calendar: changes to a recurring series check read and edit permission for each occurrence, as single events do.
+- Calendar: an Outlook deletion deletes the CRM meeting only if the user may delete it; otherwise only the mapping
+  and their attendance are removed.
+- Connecting: a sign-in that is still in flight can no longer undo a disconnect or override a newer sign-in. The
+  sign-in state is consumed atomically, each attempt runs under an authorization generation (new `authGeneration`
+  field), and the final transaction locks the account row and stores nothing if the generation changed. Disconnect
+  takes the same lock and clears the tokens of the account as it is at that moment.
+
+## 0.1.14 – 2026-12-10
+
+Fixes from the eleventh code review of PR #1.
+
+Security
+- Mail: an existing CRM email with the same Message-ID is shared with a user only if they may already read it
+  (EspoCRM permissions), or if the message in their mailbox has the same content: body text and every attachment
+  (SHA-256) identical to what EspoCRM stores. Matching headers (sender, subject, date) are only a pre-check; they
+  are sender-controlled and no longer enough on their own.
+- Contacts: an Outlook contact is matched by email address only to a CRM contact the user may edit; otherwise it
+  becomes a new contact of their own. Outlook changes are written only into contacts the user may edit; a linked
+  contact they may no longer edit is unlinked and left unchanged.
+- Calendar: an Outlook event is matched by iCalUId only to a meeting the user may read (an iCalUId can be chosen,
+  e.g. by importing an .ics file); otherwise it becomes a new meeting of their own. Outlook data is written into a
+  meeting only if the user may edit it. Previously such an event could overwrite another user's private meeting and
+  add the user as an attendee.
+- Permission checks load the link-multiple IDs EspoCRM's access checkers use (attendees, teams).
+
+Calendar
+- A "deleted" entry in the calendar delta is confirmed with an event lookup. An event that only left the synced
+  date range (e.g. moved beyond it) is applied as an update; only a missing event deletes its CRM meeting.
+
+## 0.1.13 – 2026-12-10
+
+Fix from the tenth code review of PR #1.
+
+- PHP extensions declared: `composer.json` requires `ext-intl` and `ext-mbstring`, and the README lists them.
+  EspoCRM itself requires `mbstring` but not `intl`. The integration uses `intl` to convert between Windows and
+  IANA time zone names.
+- Without `intl`, events created or updated in EspoCRM are now sent to Outlook with the user's IANA time zone name
+  (Graph's calendar API also accepts these) instead of UTC, which put all-day events on the wrong day for users far
+  from UTC. The setup page warns when `intl` is missing. Incoming events are requested in UTC, so they do not depend
+  on it.
+
+## 0.1.12 – 2026-12-10
+
+Fix from the ninth code review of PR #1.
+
+- A failed push is counted only if no newer EspoCRM change was queued while it ran. A failure of an older push no
+  longer shows as the newer change's error or uses up its 5 attempts.
+
+## 0.1.11 – 2026-12-10
+
+Fixes from the eighth code review of PR #1.
+
+- One Microsoft 365 mailbox can be connected to only one EspoCRM user, now enforced by the database: a new
+  `activeMsUserId` column (unique index) holds the Microsoft user ID while the connection is not Disconnected. Two
+  users finishing the connection at the same moment no longer both succeed; the second gets the "already connected"
+  conflict and nothing of its attempt is kept. On upgrade, if an earlier version let two users connect the same
+  mailbox, the later connection is disconnected with a message to connect their own mailbox (logged).
+- Disconnecting cancels a sign-in still in progress, so its callback can no longer reconnect the account.
+- Calendar: when a recurring series changes in Outlook, the lease is renewed for every occurrence updated, not only
+  once for the series.
+
+## 0.1.10 – 2026-12-10
+
+Fixes from the seventh code review of PR #1.
+
+- An Outlook item matched to an existing link from the Outlook side (an event recreated with the same iCalUId, or a
+  contact matched by email address) no longer clears an EspoCRM edit or delete queued on that link. The new remote ID
+  is attached and the queued work is applied to that item by the next push. This happened, for example, when an item
+  was deleted in Outlook while a CRM edit was queued and then came back. The same applies when a link created during
+  a pull turns out to have been created first by another request.
+
+## 0.1.9 – 2026-12-10
+
+Fix from the sixth code review of PR #1.
+
+- Contacts are read, updated and deleted through the integration's own folder
+  (`/me/contactFolders/{folderId}/contacts/{id}`), the path Microsoft documents for contacts outside the default
+  folder, instead of `/me/contacts/{id}`. If that shorter path did not find a contact in the folder, a delete would
+  have dropped the CRM link and left the Outlook contact behind.
+
+## 0.1.8 – 2026-12-10
+
+Fixes from the fifth code review of PR #1.
+
+Security
+- Portal users could use the Microsoft 365 API actions through a portal's API (`api/v1/portal-access/{portalId}/…`):
+  read the connection settings and start a connection. The page was hidden only in the client. All user actions
+  (account, settings, authorize, connect, disconnect, sync) now allow internal users only (regular users and
+  administrators) on the server; portal, API and system users get 403. The connect service checks the same, and the
+  scheduled sync skips connections of users who are not internal (e.g. made by a portal user on an earlier version,
+  or a user later changed to a portal user).
+
+Not changed
+- `openid` is not added to the default OIDC scopes: EspoCRM always adds it itself when it builds the authorization
+  request (`Espo\Tools\Oidc\Service::getAuthorizationData`), and its own defaults also leave it out.
+
+## 0.1.7 – 2026-12-10
+
+Fixes from the fourth code review of PR #1.
+
+- Sync runs renew their lease for every item while processing a page (calendar events, contacts, mail messages),
+  not only before each page request. A run that loses its lease stops before writing that item or advancing the
+  cursor. (Renewals are still throttled to one database update per minute.)
+- Connecting: storing the tokens, resetting mappings for a different mailbox and switching the account now happen in
+  one database transaction. If any step fails, nothing of the attempt is kept and the previous connection is
+  unchanged. A failure to set up the managed sending account no longer fails a completed connection; it is logged
+  and retried by the next sync run.
+- Mail import: a database error while importing a message (lost connection, deadlock) now stops the run before the
+  page is marked done, so the message is retried; only a message that cannot be imported is skipped.
+
+## 0.1.6 – 2026-12-10
+
+Fixes from the third code review of PR #1.
+
+- Reconnecting no longer risks the current connection: the new access token is checked (profile readable, mailbox
+  not connected to another user) before anything is stored. A failed reconnect leaves the existing tokens untouched.
+- Sync links are unique per account and record (unique index). A link created at the same moment by another request
+  (two saves at once, or a backfill racing a save) is reused with the work queued on it, so no duplicate Outlook item
+  is created. The upgrade removes duplicates left by earlier versions before adding the index.
+- SSO issuer check compares the raw issuer exactly: a trailing or doubled slash, a missing v1 trailing slash, an
+  empty query or fragment, and different letter case are rejected.
+
+## 0.1.5 – 2026-12-10
+
+Fixes from the second code review of PR #1.
+
+Security
+- Matching a mailbox message to an existing EspoCRM email (when the Message-ID is the same) now compares the sender
+  address exactly, not as a substring (`ann@` no longer matches `joann@`), and compares the subject as EspoCRM stores
+  it (up to 255 characters, not the first 250).
+- SSO tenant check: the token issuer must be exactly `https://login.microsoftonline.com/{tenant}/v2.0` or
+  `https://sts.windows.net/{tenant}/`; any other host or shape is rejected.
+- Connecting a Microsoft account that is already connected to another EspoCRM user no longer leaves its tokens stored
+  in a newly created token record. Any failure after the tokens are received now discards exactly the tokens it
+  stored, and no longer clears the user's previous connection.
+- The Microsoft 365 Connections list (`Office365Account`) is explicitly administrator-only (`checkAccess`, as EspoCRM's
+  own AuthToken controller does, and `acl: false`). Regular users were already denied by EspoCRM's ACL defaults.
+
+Sync correctness
+- An Outlook deletion that arrives while an EspoCRM edit is queued no longer drops the mapping or deletes the CRM
+  record: the EspoCRM change wins and the item is recreated (calendar and contacts).
+- Creates are safe to retry. Each create carries a key, saved before the request, in an extended property (and as the
+  event transactionId). After a lost response the retry finds and updates the item instead of creating a duplicate;
+  if the item shows up in a delta first, it is linked instead of being imported as a new Outlook item; and if the
+  CRM record is deleted meanwhile, the orphan is removed.
+- Sending with Bcc: the draft is deleted after any failure, including an empty or malformed Graph response and a lost
+  response to the draft request (found by its Message-ID).
+
+## 0.1.4 – 2026-12-09
+
+Fixes from the code review of PR #1, plus one found while testing them.
+
+Security
+- An existing EspoCRM email is no longer shared with a user just because a message in their mailbox carries the same
+  Message-ID (which the sender chooses). It is reused only if the user can already see it, or if sender, subject and
+  sent time match; otherwise the message is skipped and logged.
+
+Sync correctness
+- Sync runs hold an expiring lease with an ownership token, renewed while they work; a run that lost its lease stops,
+  and can no longer release another run's lock.
+- Each sync link has a revision. Work completed by an in-flight request no longer wipes edits or deletions queued
+  meanwhile; repeated edits while a push is pending are all recorded.
+- Saving a record while its owner's sync is paused (or needs reconnecting) no longer queues deletion of the Outlook
+  copy. Reassigning A → B → A before the job runs no longer deletes A's copy.
+- The retry budget (5 attempts) resets on success and on every new change.
+- Requests that may already have been carried out (send mail, create a contact) are not repeated after a lost
+  connection or a 502/504; throttling (429/503) is still retried. Event creation stays retryable (transactionId).
+- Mail: Max Messages per Run now limits all work and sizes Graph pages accordingly; a per-folder watermark is kept so
+  a rebuilt delta cursor does not skip mail received during a long pause; a failed token refresh during a download
+  no longer skips messages.
+- A network failure or Microsoft outage while refreshing the token no longer marks the account "Reconnect required";
+  only a token rejected by Microsoft does.
+
+Administration
+- Sending through Microsoft 365 stops when the user switches Mail off or the administrator removes Mail from the
+  allowed features.
+- **Configure Microsoft 365** validates everything before saving, and requires the client secret when the client ID
+  changes, so a rejected request no longer leaves a half-applied configuration.
+
+Development
+- `symfony/mailer` added as a dev dependency; the test bootstrap prefers an explicit `ESPOCRM_DIR`.
+
+## 0.1.3 – 2026-12-09
+
+- Fix: occurrences of recurring meetings were created as "(no subject)" Meetings. Graph's calendarView delta sends
+  occurrences with only their ID, series ID and times; they are now completed from their series master (subject,
+  body, Teams link, organizer, attendees, response), fetched by ID when it is not on the same page.
+- Fix: an event that arrives without some properties no longer blanks or renames the EspoCRM record; only properties
+  Graph sent are written.
+- Renaming or editing a recurring series in Outlook now updates all of its occurrences in EspoCRM.
+- Occurrences get a stable ID shared by every attendee, so a series that several connected users attend still
+  becomes one Meeting per occurrence.
+- Switching Calendar or Contacts sync off now pauses it instead of discarding the mappings, so switching it back on
+  no longer duplicates items in Outlook.
+- Upgrade: the calendar runs one full re-sync, which repairs the "(no subject)" Meetings in place (no duplicates).
+
+## 0.1.2 – 2026-12-09
+
+- Fix: the email composer showed no **From** address for users whose address has capital letters (typical for users
+  created by Microsoft sign-in), so saving an email failed with "Field: from, Validation: required". The managed
+  sending account now uses the user's own spelling of the address; EspoCRM matches these case-sensitively. Existing
+  connections are repaired on the next sync run.
+
+## 0.1.1 – 2026-12-09
+
+- Fix: re-running **Configure Microsoft 365** with Microsoft sign-in ticked no longer resets sign-in policy settings
+  the administrator changed afterwards (**Allow OIDC login for admin users**, fallback login, user sync, username
+  claim, scopes, prompt, and the tenant restriction). The defaults are now written only when sign-in is first set up
+  for an app registration.
+- Fix: the **Create EspoCRM users on first sign-in** checkbox now shows the current setting, so re-running the setup
+  no longer switches automatic user creation off.
+
+## 0.1.0 – 2026-12-09
+
+First release.
+
+- Per-user Microsoft 365 connection: authorization code flow with PKCE and single-use state; tokens kept in
+  EspoCRM's built-in, encrypted OAuth Account records.
+- Mail: import of Inbox and Sent Items through Graph delta queries and EspoCRM's importer; sending through Graph,
+  with Bcc support.
+- Calendar: two-way Meeting/Call sync with the default Outlook calendar, de-duplicated across users by iCalUId.
+- Contacts: two-way sync with a dedicated Outlook contact folder.
+- Microsoft sign-in: one-click OIDC configuration for Entra ID, plus a tenant check on every sign-in.
+- Administration page with status, redirect URIs and permissions; read-only list of connected accounts.
+- Scheduled job "Microsoft 365 Sync" (every 5 minutes) and per-user "Sync now".

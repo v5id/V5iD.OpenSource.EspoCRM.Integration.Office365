@@ -1,0 +1,33 @@
+{
+    "fields": {
+        "user": "User",
+        "status": "Status",
+        "msEmail": "Microsoft 365 Mailbox",
+        "msDisplayName": "Microsoft 365 Name",
+        "msUserId": "Microsoft 365 User ID",
+        "syncMail": "Sync Mail",
+        "syncCalendar": "Sync Calendar",
+        "syncContacts": "Sync Contacts",
+        "mailFetchSince": "Import Mail Since",
+        "connectedAt": "Connected At",
+        "lastSyncAt": "Last Sync",
+        "lastError": "Last Error",
+        "errorCount": "Consecutive Errors",
+        "oAuthAccount": "OAuth Account",
+        "emailAccount": "Email Account",
+        "contactFolderId": "Contact Folder ID"
+    },
+    "links": {
+        "user": "User",
+        "oAuthAccount": "OAuth Account",
+        "emailAccount": "Email Account",
+        "syncLinks": "Sync Links"
+    },
+    "options": {
+        "status": {
+            "Disconnected": "Disconnected",
+            "Connected": "Connected",
+            "Error": "Error"
+        }
+    }
+}

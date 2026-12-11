@@ -1,0 +1,28 @@
+{
+    "fields": {
+        "office365Account": "Account",
+        "resource": "Resource",
+        "targetType": "Record Type",
+        "targetId": "Record ID",
+        "remoteId": "Microsoft 365 ID",
+        "origin": "Origin",
+        "pendingAction": "Pending Action",
+        "lastSyncedAt": "Last Synced",
+        "lastError": "Last Error"
+    },
+    "options": {
+        "resource": {
+            "calendar": "Calendar",
+            "contacts": "Contacts"
+        },
+        "origin": {
+            "espo": "EspoCRM",
+            "office365": "Microsoft 365"
+        },
+        "pendingAction": {
+            "": "None",
+            "push": "Push",
+            "delete": "Delete"
+        }
+    }
+}

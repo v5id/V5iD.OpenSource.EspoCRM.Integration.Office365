@@ -1,0 +1,15 @@
+{
+    "scopeNames": {
+        "Office365Account": "Microsoft 365 Account",
+        "Office365SyncLink": "Microsoft 365 Sync Link",
+        "Office365": "Microsoft 365"
+    },
+    "scopeNamesPlural": {
+        "Office365Account": "Microsoft 365 Accounts",
+        "Office365SyncLink": "Microsoft 365 Sync Links",
+        "Office365": "Microsoft 365"
+    },
+    "labels": {
+        "Microsoft 365": "Microsoft 365"
+    }
+}

@@ -1,0 +1,8 @@
+/vendor/
+/build/
+/.phpunit.cache/
+/composer.lock
+.idea/
+.vscode/
+.phpunit.result.cache
+/Claude outputs/

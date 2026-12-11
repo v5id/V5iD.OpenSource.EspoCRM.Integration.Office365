@@ -1,0 +1,131 @@
+{
+    "fields": {
+        "office365Account": {
+            "type": "link",
+            "required": true
+        },
+        "resource": {
+            "type": "enum",
+            "options": [
+                "calendar",
+                "contacts"
+            ],
+            "maxLength": 16
+        },
+        "targetType": {
+            "type": "varchar",
+            "maxLength": 64
+        },
+        "targetId": {
+            "type": "varchar",
+            "maxLength": 24
+        },
+        "remoteId": {
+            "type": "varchar",
+            "maxLength": 255
+        },
+        "remoteChangeKey": {
+            "type": "varchar",
+            "maxLength": 255
+        },
+        "remoteIsOrganizer": {
+            "type": "bool"
+        },
+        "remoteSeriesId": {
+            "type": "varchar",
+            "maxLength": 255
+        },
+        "origin": {
+            "type": "enum",
+            "options": [
+                "espo",
+                "office365"
+            ],
+            "default": "espo",
+            "maxLength": 16
+        },
+        "pendingAction": {
+            "type": "enum",
+            "options": [
+                "",
+                "push",
+                "delete"
+            ],
+            "default": "",
+            "maxLength": 16
+        },
+        "localRevision": {
+            "type": "int",
+            "default": 0
+        },
+        "descriptionHash": {
+            "type": "varchar",
+            "maxLength": 40
+        },
+        "createKey": {
+            "type": "varchar",
+            "maxLength": 32
+        },
+        "lastSyncedAt": {
+            "type": "datetime"
+        },
+        "lastError": {
+            "type": "text"
+        },
+        "errorCount": {
+            "type": "int",
+            "default": 0
+        },
+        "createdAt": {
+            "type": "datetime",
+            "readOnly": true
+        },
+        "modifiedAt": {
+            "type": "datetime",
+            "readOnly": true
+        }
+    },
+    "links": {
+        "office365Account": {
+            "type": "belongsTo",
+            "entity": "Office365Account",
+            "foreign": "syncLinks"
+        }
+    },
+    "indexes": {
+        "remote": {
+            "columns": [
+                "office365AccountId",
+                "resource",
+                "remoteId"
+            ]
+        },
+        "target": {
+            "columns": [
+                "targetType",
+                "targetId"
+            ]
+        },
+        "accountTarget": {
+            "type": "unique",
+            "columns": [
+                "office365AccountId",
+                "targetType",
+                "targetId"
+            ]
+        },
+        "pending": {
+            "columns": [
+                "office365AccountId",
+                "resource",
+                "pendingAction"
+            ]
+        },
+        "series": {
+            "columns": [
+                "office365AccountId",
+                "remoteSeriesId"
+            ]
+        }
+    }
+}

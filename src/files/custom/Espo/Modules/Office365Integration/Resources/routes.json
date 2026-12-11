@@ -1,0 +1,42 @@
+[
+    {
+        "route": "/Office365/account",
+        "method": "get",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\GetAccount"
+    },
+    {
+        "route": "/Office365/account",
+        "method": "put",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\PutAccount"
+    },
+    {
+        "route": "/Office365/authorize",
+        "method": "post",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\PostAuthorize"
+    },
+    {
+        "route": "/Office365/connect",
+        "method": "post",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\PostConnect"
+    },
+    {
+        "route": "/Office365/connect",
+        "method": "delete",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\DeleteConnect"
+    },
+    {
+        "route": "/Office365/sync",
+        "method": "post",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\PostSync"
+    },
+    {
+        "route": "/Office365/admin/status",
+        "method": "get",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\GetAdminStatus"
+    },
+    {
+        "route": "/Office365/admin/provision",
+        "method": "post",
+        "actionClassName": "Espo\\Modules\\Office365Integration\\Api\\PostAdminProvision"
+    }
+]
