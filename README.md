@@ -1,6 +1,6 @@
 # Microsoft 365 Integration for EspoCRM
 
-Open-source (AGPL-3.0) EspoCRM extension by V5iD that connects EspoCRM to Microsoft 365. Each user signs in with
+Open-source (AGPL-3.0) EspoCRM extension by V5iD, Inc. that connects EspoCRM to Microsoft 365. Each user signs in with
 their own Microsoft account (delegated OAuth); nothing reads mailboxes tenant-wide.
 
 | Feature | What it does |
@@ -129,7 +129,7 @@ hooks). The PHP module is in `src/files/custom/Espo/Modules/Office365Integration
 
 ## License
 
-Copyright (C) 2026 V5iD.
+Copyright (C) 2026 V5iD, Inc.
 
 GNU Affero General Public License v3.0 or later. See [LICENSE](LICENSE). EspoCRM is a trademark of EspoCRM, Inc.;
 Microsoft 365, Outlook and Entra ID are trademarks of Microsoft Corporation. This project is not affiliated with

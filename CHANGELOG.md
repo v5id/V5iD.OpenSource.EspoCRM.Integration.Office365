@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.12 – 2026-12-11
+
+- The copyright holder is named in full, "V5iD, Inc.", in every file's notice, in NOTICE and in the README, and as
+  the author in the extension manifest (shown in EspoCRM's list of extensions). No change to how the extension works.
+
 ## 1.1.11 – 2026-12-11
 
 Copyright and licence notices; no change to how the extension works.
