@@ -129,6 +129,8 @@ hooks). The PHP module is in `src/files/custom/Espo/Modules/Office365Integration
 
 ## License
 
+Copyright (C) 2026 V5iD.
+
 GNU Affero General Public License v3.0 or later. See [LICENSE](LICENSE). EspoCRM is a trademark of EspoCRM, Inc.;
 Microsoft 365, Outlook and Entra ID are trademarks of Microsoft Corporation. This project is not affiliated with
 either.

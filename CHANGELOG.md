@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.11 – 2026-12-11
+
+Copyright and licence notices; no change to how the extension works.
+
+- Every source file carries the same notice: "Copyright (C) 2026 V5iD" and the AGPL v3-or-later grant, pointing to
+  LICENSE. Added to the build script, the package check, the test bootstrap, the unit tests and both GitHub workflows,
+  which had none; the JavaScript files' short form was replaced by the full notice the PHP files use.
+- New NOTICE file with the copyright, the licence grant, the warranty disclaimer and the trademark note; the README's
+  License section names the copyright holder.
+- LICENSE stays the unmodified GNU AGPL v3 text, as the licence requires.
+- New .gitattributes keeps text files with LF line endings on every platform, so an editor on Windows cannot turn a
+  file into an all-lines-changed diff.
+
 ## 1.1.10 – 2026-12-11
 
 Fixes from the review of PR #4.

@@ -1,0 +1,4 @@
+# Keep every text file with Unix (LF) line endings in the repository and in checkouts, on every platform.
+# Without this, an editor on Windows can rewrite a file with CRLF endings and make every line show as changed
+# (this happened to LICENSE).
+* text=auto eol=lf
