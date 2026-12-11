@@ -48,13 +48,19 @@ class ChangeTracker
     /**
      * Queue the sync work for a saved calendar record.
      *
-     * Called before the write for an existing record and after it for a new one ($beforeSave): queuing on the links
-     * before the record is written serializes the local save with an incoming write from Outlook (see
-     * LinkRepository::writeIncoming()). A new record has no links yet and needs its ID.
+     * For an existing record this runs twice:
+     * - before the write ($beforeSave): queuing on the links first serializes the local save with an incoming write
+     *   from Outlook (LinkRepository::writeIncoming() skips a record with queued work, and waits for a local save in
+     *   progress);
+     * - after the write: queuing again advances the revision once the new values are stored. EspoCRM does not wrap a
+     *   save in a transaction, so a push may run between the two and send the old values; its completion then
+     *   either happens before this second queuing (which queues the edit again) or finds a newer revision and leaves
+     *   the work queued. Either way the new values are sent.
+     * A new record has no links before it is written (and needs its ID), so it is only handled after.
      */
     public function trackCalendarSave(Entity $entity, bool $fromSync, bool $beforeSave = false): void
     {
-        if ($fromSync || !$this->isEnabled() || $beforeSave === $entity->isNew()) {
+        if ($fromSync || !$this->isEnabled() || ($beforeSave && $entity->isNew())) {
             return;
         }
 
@@ -76,11 +82,12 @@ class ChangeTracker
     }
 
     /**
-     * Queue the sync work for a saved contact; before the write for an existing one (see trackCalendarSave()).
+     * Queue the sync work for a saved contact: before and after the write for an existing one, after it for a new one
+     * (see trackCalendarSave()).
      */
     public function trackContactSave(Entity $entity, bool $fromSync, bool $beforeSave = false): void
     {
-        if ($fromSync || !$this->isEnabled() || $beforeSave === $entity->isNew()) {
+        if ($fromSync || !$this->isEnabled() || ($beforeSave && $entity->isNew())) {
             return;
         }
 

@@ -33,13 +33,13 @@ class Office365Sync implements BeforeSave, AfterSave, AfterRemove
 
     public function beforeSave(Entity $entity, SaveOptions $options): void
     {
-        // Existing records: queue the push before the record is written (serializes with incoming writes).
+        // Existing records: queue before the write (serializes with incoming writes) ...
         $this->changeTracker->trackContactSave($entity, (bool) $options->get(WriteOptions::MARKER), true);
     }
 
     public function afterSave(Entity $entity, SaveOptions $options): void
     {
-        // New records: after the write.
+        // ... and again after it, so a push that read the old values cannot complete the edit. New records: here only.
         $this->changeTracker->trackContactSave($entity, (bool) $options->get(WriteOptions::MARKER));
     }
 

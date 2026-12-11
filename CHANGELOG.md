@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.18 – 2026-12-10
+
+Fix from the post-0.1.17 review of PR #1.
+
+- A CRM edit can no longer be lost to a push that runs between queueing and the record write. Since 0.1.17 a save of
+  an existing record queues its push before the record is written, and EspoCRM does not wrap a save in a transaction,
+  so a push in that gap sent the old values and cleared the queue; the new values were then never sent. The save now
+  queues again after the write: the push either completes before that, and the edit is queued again, or finds a
+  newer revision and leaves the work queued. The early queueing stays, because it serializes local saves with
+  incoming writes. This applies to meetings, calls and contacts, including the new owner's copy on reassignment.
+
 ## 0.1.17 – 2026-12-10
 
 Fixes from the post-0.1.16 review of PR #1.

@@ -1,7 +1,7 @@
 {
     "name": "Microsoft 365 Integration",
     "module": "Office365Integration",
-    "version": "0.1.17",
+    "version": "0.1.18",
     "acceptableVersions": [">=9.3.0"],
     "php": [">=8.3.0"],
     "releaseDate": "2026-12-09",
