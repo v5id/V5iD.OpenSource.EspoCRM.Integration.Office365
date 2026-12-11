@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 – 2026-12-10
+## 1.1.2 – 2026-12-10
 
 Mail now follows Outlook: emails deleted, junked, moved or filed in Outlook stayed in the EspoCRM Inbox.
 
@@ -15,10 +15,27 @@ Mail now follows Outlook: emails deleted, junked, moved or filed in Outlook stay
 - Mail imported by earlier versions is sorted once after upgrading (up to 100 emails per run), and Deleted Items and
   Junk Email are walked from the import cut-off, so mail already deleted or junked is handled too. Mail permanently
   deleted before the upgrade cannot be traced and stays.
-- New setting **Mail: Mirror Outlook Folders** (Administration > Microsoft 365), on by default. Off: Inbox and Sent
-  Items are imported as before and nothing is moved.
-- Each imported message is now tracked with a sync link (`resource` = `mail`, new column `mailPlacement`); added on
-  upgrade. No new Microsoft Graph permission is needed (`Mail.ReadWrite`).
+- New setting **Mail: Mirror Outlook Folders** (Administration > Microsoft 365), on by default. It replaces 1.1.0's
+  **Move Deleted Emails to Trash** (its value is kept). Off: Inbox and Sent Items are imported as before and nothing
+  is moved.
+- Mail links record where the sync put the email (new column `mailPlacement`, replacing 1.1.0's `mailTrashed`; emails
+  1.1.0 trashed are carried over on upgrade).
+
+## 1.1.0 – 2026-12-10
+
+Mail: emails deleted in Outlook stayed in EspoCRM.
+
+- An email deleted in Outlook is now moved to the user's Trash in EspoCRM, like the user's own Move to Trash: the
+  record stays for other users and for the accounts, contacts and cases it is linked to, and it can be retrieved from
+  Trash. Moving the message back out of Deleted Items in Outlook takes it out of Trash again (only if the sync put it
+  there). Before, deletions were ignored, and refreshing or re-running the sync did not help.
+- Covered: deleting to Deleted Items (watched with a delta of its own; this also catches mail deleted before upgrading,
+  while it is still in Deleted Items) and permanent deletion (Shift+Delete) of mail imported from this version on.
+  Moving a message to another folder, e.g. Archive, is recognized and leaves the email alone. Group-folder emails are
+  never touched.
+- New setting **Mail: Move Deleted Emails to Trash** (Administration > Microsoft 365), on by default.
+- Each imported message is now tracked with a sync link (`resource` = `mail`); new columns are added on upgrade. No new
+  Microsoft Graph permission is needed (`Mail.ReadWrite`).
 
 ## 0.1.20 – 2026-12-10
 
