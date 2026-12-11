@@ -18,6 +18,8 @@ use Espo\Modules\Office365Integration\Graph\AuthException;
 use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
+use Espo\Modules\Office365Integration\Sync\Lease;
+use Espo\Modules\Office365Integration\Sync\LeaseLostException;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -107,12 +109,20 @@ class MailPlacement
     /**
      * Send read / unread changes made in EspoCRM to Outlook.
      *
+     * Stops between messages once $deadline (a Unix time) has passed; the rest is sent next run.
+     *
      * @return int Number of messages updated in Outlook.
      * @throws AuthException
      * @throws GraphException
+     * @throws LeaseLostException
      */
-    public function pushReadState(Office365Account $account, GraphClient $client, int $limit): int
-    {
+    public function pushReadState(
+        Office365Account $account,
+        GraphClient $client,
+        int $limit,
+        int $deadline = PHP_INT_MAX,
+        ?Lease $lease = null,
+    ): int {
         $select = $this->entityManager->getPDO()->prepare(
             'SELECT l.id, l.remote_id, eu.is_read FROM office365_sync_link l ' .
             'JOIN email_user eu ON eu.email_id = l.target_id AND eu.user_id = ? AND eu.deleted = 0 ' .
@@ -126,6 +136,11 @@ class MailPlacement
         $count = 0;
 
         foreach ($select->fetchAll(\PDO::FETCH_NUM) as [$linkId, $remoteId, $isRead]) {
+            if (time() >= $deadline) {
+                break;
+            }
+
+            $lease?->renew();
             $isRead = (bool) $isRead;
 
             try {
@@ -235,13 +250,26 @@ class MailPlacement
         }
 
         $link = $this->findLink($account, $emailId);
+        $moved = false;
 
-        // Already handled for this copy: Graph reports a message again whenever it changes (e.g. read).
-        if ($link && $link->getRemoteId() === $remoteId && $link->get('mailPlacement') === FolderMap::TRASH) {
-            return false;
+        // Placement already handled for this copy: Graph reports a message again whenever it changes (e.g. read).
+        if (!$link || $link->getRemoteId() !== $remoteId || $link->get('mailPlacement') !== FolderMap::TRASH) {
+            $moved = $this->check($account, $client, $map, $emailId, $messageId, $link, true);
+            $link = $this->findLink($account, $emailId);
         }
 
-        return $this->check($account, $client, $map, $emailId, $messageId, $link, true);
+        // Read / unread changed in Deleted Items or Junk Email, as in any other folder. Only from the copy the link
+        // tracks: another copy elsewhere (e.g. in the Inbox) is the one that counts.
+        if (
+            $link &&
+            $link->getRemoteId() === $remoteId &&
+            isset($item['isRead']) &&
+            $this->config->isMailReadStateSyncEnabled()
+        ) {
+            $this->readFromOutlook($link, $emailId, $account->getUserId(), (bool) $item['isRead']);
+        }
+
+        return $moved;
     }
 
     /**
@@ -284,11 +312,13 @@ class MailPlacement
 
     /**
      * One step of the pass over emails the sync does not track yet, and over emails left in the EspoCRM folder of an
-     * Outlook folder that is gone. Resumable; each email costs one Graph request.
+     * Outlook folder that is gone. Resumable; each email costs one Graph request. Stops between emails once $deadline
+     * (a Unix time) has passed.
      *
      * @return int Number of emails looked up.
      * @throws AuthException
      * @throws GraphException
+     * @throws LeaseLostException
      */
     public function reconcileStep(
         Office365Account $account,
@@ -296,6 +326,8 @@ class MailPlacement
         FolderMap $map,
         string $since,
         int $limit,
+        int $deadline = PHP_INT_MAX,
+        ?Lease $lease = null,
     ): int {
         $work = 0;
         $pdo = $this->entityManager->getPDO();
@@ -309,6 +341,11 @@ class MailPlacement
             $select->execute([$account->getUserId(), $folderId]);
 
             foreach ($select->fetchAll(\PDO::FETCH_NUM) as [$emailId, $messageId]) {
+                if (time() >= $deadline) {
+                    return $work;
+                }
+
+                $lease?->renew();
                 $work++;
                 $messageId = self::normalizeMessageId((string) $messageId);
 
@@ -350,15 +387,25 @@ class MailPlacement
         $select->execute([$account->getUserId(), $account->getId(), $sinceDb, $after]);
         $rows = $select->fetchAll(\PDO::FETCH_NUM);
 
+        $processed = 0;
+
         foreach ($rows as [$emailId, $messageId]) {
+            if (time() >= $deadline) {
+                break;
+            }
+
+            $lease?->renew();
             $work++;
+            $processed++;
             $this->check($account, $client, $map, $emailId, self::normalizeMessageId((string) $messageId), null, false);
 
             // Saved after each email: a lost lease or an error resumes here.
             $account->setSyncState(self::RECONCILE_KEY, ['after' => $emailId]);
+            $this->entityManager->saveEntity($account);
         }
 
-        if (count($rows) < $batch) {
+        // Done only when this batch was the last one and was processed to its end.
+        if ($processed === count($rows) && count($rows) < $batch) {
             $account->setSyncState(self::RECONCILE_KEY, ['done' => true]);
         }
 

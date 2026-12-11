@@ -137,8 +137,13 @@ name that Graph documents.
     the user's mailbox since the cut-off that has no link yet are looked up with
     `GET /me/messages?$filter=internetMessageId eq '…'`; the best copy decides (Inbox, then a subfolder, then Sent
     Items = no change, then another folder = Archive, then Deleted Items / Junk = Trash).
-  - EspoCRM wins: an email is moved only from where the sync last put it. The first time it is seen it is only moved out
-    of the Inbox, never out of the user's Trash. Group-folder emails are never touched and nothing is deleted.
+  - EspoCRM wins: an email is moved only from where the sync last put it. The first time it is seen it is moved only if
+    it is in the EspoCRM Inbox (an email filed, archived or trashed in EspoCRM stays). Group-folder emails are never
+    touched and nothing is deleted.
+  - A message leaving any watched or synchronized folder except Sent Items (`@removed`) is looked up, so a message
+    restored from Deleted Items / Junk Email into a folder that is not synchronized (e.g. Archive) is placed too. Read
+    state from Deleted Items / Junk Email is applied from the copy the link tracks.
+  - The read-state push and the one-time sort stop between items at the run's deadline and renew the lease per item.
 - Read / unread (`Mail\MailPlacement`, setting **Sync Read / Unread**, on by default): the mail link's `mailRead`
   ('1' / '0') is the state both sides last agreed on. A delta reports `isRead` with every message (also when only the
   read state changed); it is written to `email_user.isRead` only if it differs from `mailRead` (Outlook changed it), so a

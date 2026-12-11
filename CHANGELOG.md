@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.6 – 2026-12-10
+
+Fixes from the review of PR #3.
+
+- Mail moved out of Deleted Items or Junk Email into a folder that is not synchronized (e.g. Archive) left its email in
+  EspoCRM Trash. A message leaving Deleted Items or Junk Email is now looked up in the whole mailbox like one leaving
+  any synchronized folder (Graph reports a move as a removal from the source folder), so it goes to Archive, its
+  folder or the Inbox.
+- Read / unread changed in Outlook on a message in Deleted Items or Junk Email now reaches EspoCRM too.
+- The first time the sync sees an email (e.g. right after upgrading), it moves it only if it is in the EspoCRM Inbox.
+  An email already filed in EspoCRM, by the user or by an EspoCRM email filter, archived or in Trash, stays where it
+  is. Before, it could be moved to the matching Outlook folder or to Trash.
+- Sending read / unread changes to Outlook and the one-time sort of older mail stop between messages when the run's
+  30 seconds are up, and renew the run's lock before each request. Before, a batch of up to 50 or 100 Graph requests
+  could run past the limit. The sort's position is saved after every email.
+
 ## 1.1.5 – 2026-12-10
 
 - Email folder panel: the panel scrolls on its own, with its own scroll bar, when the folders do not fit in the window

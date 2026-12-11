@@ -116,9 +116,12 @@ class MailPlacementTest extends TestCase
         $this->assertSame('folder:E-CORPORATE', FolderMap::move(null, FolderMap::INBOX, 'folder:E-CORPORATE'));
         $this->assertSame(FolderMap::TRASH, FolderMap::move(null, FolderMap::INBOX, FolderMap::TRASH));
         $this->assertSame(FolderMap::ARCHIVE, FolderMap::move(null, FolderMap::INBOX, FolderMap::ARCHIVE));
-        // Outlook has it in the Inbox: it stays where EspoCRM has it (e.g. an EspoCRM filter's folder).
-        $this->assertNull(FolderMap::move(null, 'folder:E-FILTER', FolderMap::INBOX));
-        // Never out of the user's own Trash.
+        // Already filed in EspoCRM (by the user or an EspoCRM filter), archived or trashed: it stays, wherever Outlook
+        // has it.
+        $this->assertNull(FolderMap::move(null, 'folder:CRM-FILTER', 'folder:OUTLOOK'));
+        $this->assertNull(FolderMap::move(null, 'folder:CRM-FILTER', FolderMap::TRASH));
+        $this->assertNull(FolderMap::move(null, 'folder:CRM-FILTER', FolderMap::INBOX));
+        $this->assertNull(FolderMap::move(null, FolderMap::ARCHIVE, 'folder:E-CORPORATE'));
         $this->assertNull(FolderMap::move(null, FolderMap::TRASH, 'folder:E-CORPORATE'));
     }
 

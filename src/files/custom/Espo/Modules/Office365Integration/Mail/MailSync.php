@@ -150,7 +150,7 @@ class MailSync
         if ($this->config->isMailReadStateSyncEnabled() && time() < $deadline) {
             $lease?->renew();
 
-            $this->placement->pushReadState($account, $client, self::READ_PUSH_PER_RUN);
+            $this->placement->pushReadState($account, $client, self::READ_PUSH_PER_RUN, $deadline, $lease);
         }
 
         if ($mirror && $budget > 0 && time() < $deadline) {
@@ -163,7 +163,9 @@ class MailSync
                 $client,
                 $map,
                 (string) $since,
-                min($budget, self::RECONCILE_PER_RUN)
+                min($budget, self::RECONCILE_PER_RUN),
+                $deadline,
+                $lease
             );
         }
 
@@ -213,7 +215,10 @@ class MailSync
 
         $since = (string) $state['since'];
         $isWatched = $kind === self::KIND_WATCH;
-        $watchRemovals = !$isWatched && $target !== FolderMap::KEEP;
+        // A message leaving a synchronized folder or Deleted Items / Junk Email is looked up in the whole mailbox: Graph
+        // reports a move as a removal from the source folder, and the destination may not be synchronized (e.g.
+        // restored from Deleted Items into Archive). Sent Items (KEEP) says nothing about placement.
+        $watchRemovals = $isWatched || $target !== FolderMap::KEEP;
         $work = 0;
         $skipped = 0;
         $imported = 0;
@@ -263,7 +268,6 @@ class MailSync
 
                 if (isset($item['@removed'])) {
                     // Left the folder: deleted, or moved elsewhere. Only messages tracked by a link are looked up.
-                    // Leaving Deleted Items / Junk needs nothing: a restored message is seen in its new folder.
                     if ($watchRemovals) {
                         $lease?->renew();
 

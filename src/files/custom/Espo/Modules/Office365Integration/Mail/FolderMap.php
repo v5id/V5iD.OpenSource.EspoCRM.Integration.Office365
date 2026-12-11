@@ -137,8 +137,8 @@ class FolderMap
      *
      * EspoCRM wins: the sync moves an email only from the place where it last put it ($recorded). If the user moved it
      * in EspoCRM since ($current differs), it stays. The first time the sync sees an email (no $recorded), it is moved
-     * only out of the Inbox to where Outlook has it, never out of the user's Trash, and an email Outlook has in the
-     * Inbox stays wherever it is in EspoCRM (e.g. placed by an EspoCRM email filter).
+     * only if it is in the EspoCRM Inbox, where an import puts it: an email already filed in EspoCRM (by the user, or by
+     * an EspoCRM email filter), archived or in Trash stays where it is.
      *
      * @return ?string The placement to apply, or null to leave the email where it is.
      */
@@ -149,11 +149,7 @@ class FolderMap
         }
 
         if ($recorded === null) {
-            if ($current === self::TRASH || $target === self::INBOX) {
-                return null;
-            }
-
-            return $target;
+            return $current === self::INBOX ? $target : null;
         }
 
         return $recorded === $current ? $target : null;
