@@ -1,7 +1,9 @@
 <?php
 /*
  * Builds the installable EspoCRM extension package:
- *   php build.php            -> build/office365-integration-<version>.zip
+ *   php build.php                    -> build/office365-integration-<version>.zip  (version from src/manifest.json)
+ *   php build.php --version=1.0.0    -> build/office365-integration-1.0.0.zip      (overrides the manifest version;
+ *                                                                                   used by the release workflow)
  *
  * The package root holds manifest.json, files/ (copied over the EspoCRM root) and scripts/.
  */
@@ -13,6 +15,15 @@ $src = $root . '/src';
 
 $manifest = json_decode((string) file_get_contents($src . '/manifest.json'), true, 16, JSON_THROW_ON_ERROR);
 $manifest['releaseDate'] = gmdate('Y-m-d');
+
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--version=')) {
+        $manifest['version'] = ltrim(substr($arg, strlen('--version=')), 'v');
+    } else {
+        fwrite(STDERR, "Unknown argument '$arg'. Usage: php build.php [--version=X.Y.Z]\n");
+        exit(1);
+    }
+}
 
 $version = $manifest['version'];
 

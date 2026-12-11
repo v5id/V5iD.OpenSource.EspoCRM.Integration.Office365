@@ -101,12 +101,20 @@ php build.php                                       # build the extension packag
 
 ### Releasing
 
-1. Bump `version` in `src/manifest.json` and add the entry to `CHANGELOG.md`; merge to `main`.
-2. On GitHub, create a release with the tag `v<version>` (e.g. `v0.1.21`; `0.1.21` also works) and publish it.
-3. The [Release workflow](.github/workflows/release.yml) runs the unit tests on PHP 8.3 and 8.4, checks that the tag
-   matches the manifest version, builds the package and attaches `office365-integration-<version>.zip` and its
-   `.sha256` checksum to the release. If a check fails, nothing is attached: fix it, then re-run the workflow from
-   the Actions tab.
+Push a version tag; the [Release workflow](.github/workflows/release.yml) does the rest:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+It runs the unit tests on PHP 8.3 and 8.4 against the tagged commit, builds the package with the tag's version, and
+creates the GitHub release `v1.0.0` with `office365-integration-1.0.0.zip` and its `.sha256` checksum attached. The
+release notes are the `## 1.0.0` section of `CHANGELOG.md` (GitHub's generated notes if there is none). Tags with a
+suffix, such as `v1.0.0-beta.1`, become pre-releases. If the tests fail, no release is created; to retry, run the
+workflow from the Actions tab and enter the tag.
+
+Before tagging, bump `version` in `src/manifest.json` and add the `CHANGELOG.md` entry, so local builds match. The
+workflow warns, but does not fail, if the manifest version differs from the tag.
 
 Every push to `main` and every pull request runs the same tests and builds a test package, downloadable from the
 workflow run's **Artifacts** for 14 days.

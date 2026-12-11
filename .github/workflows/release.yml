@@ -1,48 +1,85 @@
 name: Release
 
-# When a GitHub release is published (a new one, or a draft that you publish), this workflow:
-#   1. runs the full test suite (tests.yml),
-#   2. checks that the release tag matches the version in src/manifest.json,
-#   3. builds the installable EspoCRM extension zip with build.php,
-#   4. attaches the zip and its SHA-256 checksum to the release.
+# Pushing a version tag creates the GitHub release:
 #
-# Users then download office365-integration-<version>.zip from the release page and upload it in
-# EspoCRM under Administration > Extensions.
+#   git tag v1.0.0 && git push origin v1.0.0
 #
-# If the tests or the version check fail, nothing is attached: fix the problem, then re-run the workflow from the
-# Actions tab (re-running uploads with --clobber, so it is safe to repeat).
+# The workflow then:
+#   1. runs the full test suite (tests.yml) on the tagged commit,
+#   2. builds the installable EspoCRM extension zip with the tag's version (build.php --version=...),
+#   3. checks the package layout,
+#   4. creates the release "v1.0.0" with the zip and its SHA-256 checksum attached. The release notes are the
+#      CHANGELOG.md section for that version ("## 1.0.0 ..."), or GitHub's generated notes if there is none.
+#      Tags with a suffix, such as v1.0.0-beta.1, become pre-releases.
+#
+# If the tests fail, no release is created. To retry for a tag that already exists, run this workflow from the
+# Actions tab ("Run workflow") and enter the tag. If the release already exists, its files are replaced.
+#
+# Users download office365-integration-<version>.zip from the release and upload it in EspoCRM under
+# Administration > Extensions.
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)release, e.g. v1.0.0
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   tests:
     name: Tests
     uses: ./.github/workflows/tests.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
 
   publish:
-    name: Build and attach package
+    name: Build and publish release
     needs: tests
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # needed to upload release assets
+      contents: write   # needed to create the release and upload its files
 
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
-      - name: Check out the release tag
+      - name: Check tag format
+        id: version
+        run: |
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error title=Bad tag::'$TAG' is not a version tag like v1.0.0 or v1.0.0-beta.1."
+            exit 1
+          fi
+
+          version="${BASH_REMATCH[1]}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "zip=office365-integration-$version.zip" >> "$GITHUB_OUTPUT"
+
+          if [[ "$version" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "Releasing $version from tag $TAG"
+
+      - name: Check out the tag
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
@@ -51,48 +88,78 @@ jobs:
           extensions: zip
           coverage: none
 
-      - name: Check tag against manifest version
-        id: version
+      - name: Compare with src/manifest.json
+        # The tag decides the released version. A different version in the repository is allowed but flagged, so you
+        # can bump src/manifest.json afterwards to keep `php build.php` builds in step.
         run: |
           manifest_version=$(php -r 'echo json_decode(file_get_contents("src/manifest.json"), true, 16, JSON_THROW_ON_ERROR)["version"];')
-          tag_version="${TAG#v}"
 
-          if [ "$tag_version" != "$manifest_version" ]; then
-            echo "::error title=Version mismatch::Release tag '$TAG' does not match version '$manifest_version' in src/manifest.json. Bump the manifest (and CHANGELOG.md), or tag the release v$manifest_version."
-            exit 1
+          if [ "$manifest_version" != "${{ steps.version.outputs.version }}" ]; then
+            echo "::warning title=Manifest version differs::src/manifest.json says $manifest_version; the package is built as ${{ steps.version.outputs.version }} from tag $TAG."
           fi
 
-          echo "version=$manifest_version" >> "$GITHUB_OUTPUT"
-          echo "Releasing version $manifest_version"
-
       - name: Build extension zip
-        run: php build.php
+        run: php build.php --version=${{ steps.version.outputs.version }}
 
       - name: Verify package layout
-        run: php .github/scripts/verify-package.php "build/office365-integration-${{ steps.version.outputs.version }}.zip" "${{ steps.version.outputs.version }}"
+        run: php .github/scripts/verify-package.php "build/${{ steps.version.outputs.zip }}" "${{ steps.version.outputs.version }}"
 
       - name: Write checksum
         working-directory: build
-        run: sha256sum "office365-integration-${{ steps.version.outputs.version }}.zip" > "office365-integration-${{ steps.version.outputs.version }}.zip.sha256"
+        run: sha256sum "${{ steps.version.outputs.zip }}" > "${{ steps.version.outputs.zip }}.sha256"
 
-      - name: Attach package to the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
         run: |
-          gh release upload "$TAG" \
-            "build/office365-integration-${{ steps.version.outputs.version }}.zip" \
-            "build/office365-integration-${{ steps.version.outputs.version }}.zip.sha256" \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
+          # The section starting at "## <version>" (followed by a space, a dash or the end of the line), up to the
+          # next "## " heading.
+          awk -v v="${{ steps.version.outputs.version }}" '
+            /^## / {
+              if (found) exit
+              h = substr($0, 4)
+              if (index(h, v) == 1 && (length(h) == length(v) || substr(h, length(v) + 1, 1) ~ /[ –-]/)) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md > build/release-notes.md
+
+          if [ -s build/release-notes.md ] && grep -q '[^[:space:]]' build/release-notes.md; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No CHANGELOG.md section for ${{ steps.version.outputs.version }}; using GitHub's generated release notes."
+          fi
+
+      - name: Create or update the release
+        run: |
+          files=("build/${{ steps.version.outputs.zip }}" "build/${{ steps.version.outputs.zip }}.sha256")
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG exists; replacing its files."
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            args=(--repo "$GITHUB_REPOSITORY" --title "$TAG" --verify-tag)
+
+            if [ "${{ steps.notes.outputs.found }}" = "true" ]; then
+              args+=(--notes-file build/release-notes.md)
+            else
+              args+=(--generate-notes)
+            fi
+
+            if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then
+              args+=(--prerelease)
+            fi
+
+            gh release create "$TAG" "${files[@]}" "${args[@]}"
+          fi
 
       - name: Summary
         run: |
           {
             echo "### Released office365-integration ${{ steps.version.outputs.version }}"
             echo
-            echo "Attached to [$TAG](${{ github.event.release.html_url }}):"
+            echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
             echo
             echo '```'
-            cat "build/office365-integration-${{ steps.version.outputs.version }}.zip.sha256"
+            cat "build/${{ steps.version.outputs.zip }}.sha256"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
