@@ -9,7 +9,7 @@
         "pendingAction": "Pending Action",
         "lastSyncedAt": "Last Synced",
         "lastError": "Last Error",
-        "mailTrashed": "Moved to Trash by Sync"
+        "mailPlacement": "Mail: Placed by Sync"
     },
     "options": {
         "resource": {

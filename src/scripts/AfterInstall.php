@@ -28,6 +28,7 @@ class AfterInstall
         $entityManager = $container->getByClass(EntityManager::class);
 
         $this->fillActiveIdentity($entityManager, $container);
+        $this->migrateMailLinks($entityManager);
         $this->restoreEmailAccounts($entityManager);
         $this->ensureScheduledJob($entityManager);
         $this->writeDefaultConfig($container);
@@ -74,6 +75,22 @@ class AfterInstall
     }
 
     /**
+     * A 1.1.0 pre-release marked emails it had trashed with `mailTrashed`; the sync now records where it put an email
+     * in `mailPlacement`. The old column is left in place (EspoCRM's rebuild does not drop columns) and is unused.
+     */
+    private function migrateMailLinks(EntityManager $entityManager): void
+    {
+        try {
+            $entityManager->getPDO()->exec(
+                "UPDATE office365_sync_link SET mail_placement = 'trash' " .
+                "WHERE mail_trashed = 1 AND mail_placement IS NULL AND resource = 'mail'"
+            );
+        } catch (PDOException) {
+            // No mail_trashed column: nothing to migrate.
+        }
+    }
+
+    /**
      * Settings defaults, so the administration page shows the effective values.
      */
     private function writeDefaultConfig(Container $container): void
@@ -94,7 +111,8 @@ class AfterInstall
             'office365MailFolders' => ['inbox', 'sentitems'],
             'office365MailInitialDays' => 7,
             'office365MaxMessagesPerRun' => 200,
-            'office365MailSyncDeletions' => true,
+            // A 1.1.0 pre-release named this setting office365MailSyncDeletions.
+            'office365MailMirrorFolders' => $config->get('office365MailSyncDeletions') ?? true,
             'office365ContactFolderName' => 'EspoCRM',
             'office365SsoTenantRestriction' => true,
         ];

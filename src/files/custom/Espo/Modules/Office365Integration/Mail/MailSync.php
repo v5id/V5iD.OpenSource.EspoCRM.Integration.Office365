@@ -32,8 +32,10 @@ use Throwable;
  * (newest received time of a completed page). When Graph invalidates the cursor, a new round starts from the
  * watermark rather than from "today minus N days", so mail received during a long pause is not skipped.
  *
- * Deletions in Outlook (when enabled) move the email to the user's Trash in EspoCRM; see MailRemovals. For that, Deleted
- * Items is walked with a delta of its own, and messages leaving Inbox / Sent Items (`@removed`) are checked.
+ * With **Mirror Outlook Folders** on (the default), the Inbox subfolders are synchronized too (each into an EspoCRM
+ * folder, see MailFolders), and every email is kept where the user has it in Outlook (see MailPlacement): Deleted Items
+ * and Junk Email are watched with deltas of their own, and messages leaving a synchronized folder (`@removed`) are
+ * looked up.
  */
 class MailSync
 {
@@ -44,8 +46,14 @@ class MailSync
 
     private const SELECT = 'id,internetMessageId,isDraft,receivedDateTime,sentDateTime,subject,from';
 
-    /** Well-known name of the folder watched for deletions; never imported. */
-    private const DELETED_ITEMS = 'deleteditems';
+    /** Folders watched for deletions; never imported. */
+    private const WATCHED = ['deleteditems', 'junkemail'];
+
+    private const KIND_IMPORT = 'import';
+    private const KIND_WATCH = 'watch';
+
+    /** Emails looked up per run by the one-time pass over untracked emails (one Graph request each). */
+    private const RECONCILE_PER_RUN = 100;
 
     /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
@@ -62,7 +70,8 @@ class MailSync
     public function __construct(
         private EntityManager $entityManager,
         private MailImporter $importer,
-        private MailRemovals $removals,
+        private MailFolders $folders,
+        private MailPlacement $placement,
         private Office365Config $config,
         private Log $log,
     ) {}
@@ -77,22 +86,57 @@ class MailSync
         // The budget limits work (messages examined), not only imports.
         $budget = $this->config->getMaxMessagesPerRun();
         $imported = 0;
+        $mirror = $this->config->isMailFolderMirrorEnabled();
+        $folders = $this->config->getMailFolders();
 
-        foreach ($this->config->getMailFolders() as $folder) {
+        $map = $this->folders->refresh($account, $client, $mirror && in_array('inbox', $folders, true));
+
+        // [cursor key, Graph folder, kind, placement of its messages]
+        $plan = [];
+
+        foreach ($folders as $folder) {
+            $plan[] = ['mail.' . $folder, $folder, self::KIND_IMPORT, $folder === 'inbox' ? FolderMap::INBOX : FolderMap::KEEP];
+        }
+
+        foreach ($map->getSubfolders() as $graphId => $espoFolderId) {
+            $plan[] = [MailFolders::cursorKey($graphId), $graphId, self::KIND_IMPORT, FolderMap::FOLDER_PREFIX . $espoFolderId];
+        }
+
+        // Last, so imports come first when the budget is short, and a message moved back out of Deleted Items is seen
+        // in its folder first.
+        if ($mirror) {
+            foreach (self::WATCHED as $folder) {
+                $plan[] = ['mail.' . $folder, $folder, self::KIND_WATCH, FolderMap::TRASH];
+            }
+        }
+
+        foreach ($plan as [$key, $folder, $kind, $target]) {
             if ($budget <= 0) {
                 break;
             }
 
-            [$work, $count] = $this->pullFolder($account, $client, $folder, $budget, $lease);
+            if (!$mirror) {
+                $target = FolderMap::KEEP;
+            }
+
+            [$work, $count] = $this->pullFolder($account, $client, $map, $key, $folder, $kind, $target, $budget, $lease);
 
             $budget -= $work;
             $imported += $count;
         }
 
-        // Last, so imports come first when the budget is short. Runs after the folders above have been read, so a
-        // message moved back from Deleted Items is seen in its folder in the same run.
-        if ($budget > 0 && $this->config->isMailDeletionSyncEnabled()) {
-            $this->pullFolder($account, $client, self::DELETED_ITEMS, $budget, $lease);
+        if ($mirror && $budget > 0) {
+            $lease?->renew();
+
+            $since = $account->getSyncState('mail.inbox')['since'] ?? $this->getInitialSince($account);
+
+            $this->placement->reconcileStep(
+                $account,
+                $client,
+                $map,
+                (string) $since,
+                min($budget, self::RECONCILE_PER_RUN)
+            );
         }
 
         return $imported;
@@ -104,11 +148,14 @@ class MailSync
     private function pullFolder(
         Office365Account $account,
         GraphClient $client,
+        FolderMap $map,
+        string $key,
         string $folder,
+        string $kind,
+        string $target,
         int $budget,
         ?Lease $lease,
     ): array {
-        $key = 'mail.' . $folder;
         $state = $account->getSyncState($key);
 
         if ($state && ($state['v'] ?? 1) < self::STATE_VERSION) {
@@ -131,13 +178,13 @@ class MailSync
             ]);
 
             // No $filter: a filtered delta returns at most 5,000 messages. The cut-off is applied below instead.
-            $url = '/me/mailFolders/' . $folder . '/messages/delta';
+            $url = '/me/mailFolders/' . rawurlencode($folder) . '/messages/delta';
             $query = ['$select' => self::SELECT];
         }
 
         $since = (string) $state['since'];
-        $isDeletedItems = $folder === self::DELETED_ITEMS;
-        $watchRemovals = !$isDeletedItems && $this->config->isMailDeletionSyncEnabled();
+        $isWatched = $kind === self::KIND_WATCH;
+        $watchRemovals = !$isWatched && $target !== FolderMap::KEEP;
         $work = 0;
         $skipped = 0;
         $imported = 0;
@@ -165,6 +212,14 @@ class MailSync
                     return [$work, $imported];
                 }
 
+                if ($e->isNotFound() && str_starts_with($key, 'mail.folder.')) {
+                    // The subfolder was removed in Outlook since the folder list was read: MailFolders drops it.
+                    $account->setSyncState($key, null);
+                    $this->entityManager->saveEntity($account);
+
+                    return [$work, $imported];
+                }
+
                 throw $e;
             }
 
@@ -178,11 +233,11 @@ class MailSync
 
                 if (isset($item['@removed'])) {
                     // Left the folder: deleted, or moved elsewhere. Only messages tracked by a link are looked up.
-                    // Leaving Deleted Items needs nothing: a restored message is seen in its new folder.
+                    // Leaving Deleted Items / Junk needs nothing: a restored message is seen in its new folder.
                     if ($watchRemovals) {
                         $lease?->renew();
 
-                        if ($this->removals->onRemoved($account, $client, (string) ($item['id'] ?? ''))) {
+                        if ($this->placement->onRemoved($account, $client, $map, (string) ($item['id'] ?? ''))) {
                             $work++;
                         }
                     }
@@ -212,13 +267,13 @@ class MailSync
                     continue;
                 }
 
-                if ($isDeletedItems) {
-                    $this->removals->onDeletedItem($account, $client, $item);
+                if ($isWatched) {
+                    $this->placement->onWatchedItem($account, $client, $map, $item);
 
                     continue;
                 }
 
-                if ($this->processMessage($account, $client, $item)) {
+                if ($this->processMessage($account, $client, $item, $target)) {
                     $imported++;
                 }
             }
@@ -266,7 +321,7 @@ class MailSync
      * @return bool Whether a message was imported.
      * @throws AuthException
      */
-    private function processMessage(Office365Account $account, GraphClient $client, array $item): bool
+    private function processMessage(Office365Account $account, GraphClient $client, array $item, string $target): bool
     {
         $id = (string) ($item['id'] ?? '');
 
@@ -294,7 +349,7 @@ class MailSync
 
             if (!$verify && $existing !== MailImporter::EXISTING_NONE) {
                 // Already in the user's mailbox in EspoCRM (or just shared with them).
-                $this->recordCopy($account, $internetMessageId, $id);
+                $this->recordCopy($account, $internetMessageId, $id, $target);
 
                 return false;
             }
@@ -312,7 +367,7 @@ class MailSync
                 }
 
                 if ($result === MailImporter::EXISTING_LINKED) {
-                    $this->recordCopy($account, $internetMessageId, $id);
+                    $this->recordCopy($account, $internetMessageId, $id, $target);
                 }
 
                 if ($result !== MailImporter::EXISTING_NONE) {
@@ -322,7 +377,7 @@ class MailSync
 
             $email = $this->importer->import($mime, $account->getUserId());
 
-            $this->recordCopy($account, $internetMessageId, $id, $email?->getId());
+            $this->recordCopy($account, $internetMessageId, $id, $target, $email?->getId());
         } catch (AuthException $e) {
             // No token: stop before the page is marked done, so these messages are retried after reconnecting.
             throw $e;
@@ -347,20 +402,22 @@ class MailSync
     }
 
     /**
-     * Remember which Graph item an email came from, so a deletion in Outlook can be traced back to it.
-     * A failure here must not fail the import (the message would be downloaded again next run).
+     * Remember which Graph item an email came from (so a move or deletion in Outlook can be traced back to it), and
+     * put the email in the folder's place. A failure here must not fail the import (the message would be downloaded
+     * again next run).
      */
     private function recordCopy(
         Office365Account $account,
         string $internetMessageId,
         string $remoteId,
+        string $target,
         ?string $emailId = null,
     ): void {
         try {
             $emailId ??= $internetMessageId !== '' ? $this->importer->findIdByMessageId($internetMessageId) : null;
 
             if ($emailId) {
-                $this->removals->recordCopy($account, $emailId, $remoteId);
+                $this->placement->seen($account, $emailId, $remoteId, $target);
             }
         } catch (PDOException $e) {
             throw $e;

@@ -125,11 +125,11 @@ class Office365Config
     }
 
     /**
-     * Whether an email deleted in Outlook is moved to the user's Trash in EspoCRM.
+     * Whether Inbox subfolders are synchronized and emails are kept where the user has them in Outlook.
      */
-    public function isMailDeletionSyncEnabled(): bool
+    public function isMailFolderMirrorEnabled(): bool
     {
-        return (bool) ($this->config->get('office365MailSyncDeletions') ?? true);
+        return (bool) ($this->config->get('office365MailMirrorFolders') ?? true);
     }
 
     public function getMailInitialDays(): int

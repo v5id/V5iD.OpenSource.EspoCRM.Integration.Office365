@@ -36,9 +36,9 @@
             "type": "varchar",
             "maxLength": 255
         },
-        "mailTrashed": {
-            "type": "bool",
-            "default": false
+        "mailPlacement": {
+            "type": "varchar",
+            "maxLength": 100
         },
         "origin": {
             "type": "enum",

@@ -21,7 +21,7 @@ class Office365SyncLink extends Entity
 
     public const RESOURCE_CALENDAR = 'calendar';
     public const RESOURCE_CONTACTS = 'contacts';
-    /** One link per account and email: the Graph ID of the user's copy (see Mail\MailRemovals). */
+    /** One link per account and email: the Graph ID of the user's copy and where the sync put it (Mail\MailPlacement). */
     public const RESOURCE_MAIL = 'mail';
 
     public const ORIGIN_ESPO = 'espo';
@@ -69,14 +69,6 @@ class Office365SyncLink extends Entity
     public function isRemoteOrganizer(): bool
     {
         return (bool) $this->get('remoteIsOrganizer');
-    }
-
-    /**
-     * Mail: the sync moved the email to the user's Trash because the message was deleted in Outlook.
-     */
-    public function isMailTrashed(): bool
-    {
-        return (bool) $this->get('mailTrashed');
     }
 
     public function getPendingAction(): string

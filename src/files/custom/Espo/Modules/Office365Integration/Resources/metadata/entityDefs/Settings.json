@@ -74,7 +74,7 @@
             "max": 2000,
             "default": 200
         },
-        "office365MailSyncDeletions": {
+        "office365MailMirrorFolders": {
             "type": "bool",
             "default": true
         },

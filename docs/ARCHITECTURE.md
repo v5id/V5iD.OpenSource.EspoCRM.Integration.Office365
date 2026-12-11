@@ -99,7 +99,7 @@ name that Graph documents.
 
 ## Mail rules
 
-- Delta queries per folder (`inbox`, `sentitems`), with the first round filtered by `receivedDateTime ge <since>`.
+- Delta queries per folder (`inbox`, its subfolders, `sentitems`), with the first round filtered by `receivedDateTime ge <since>`.
 - Each new message is checked against EspoCRM by `internetMessageId` first. Message-ID is chosen by the sender, so it
   is never enough to grant access: an existing email is reused only if the user can already see it, or if the mailbox
   copy matches it (sender address, subject, sent time within 10 minutes). A mismatch is skipped and logged.
@@ -109,20 +109,30 @@ name that Graph documents.
 - New messages are fetched as MIME (`/messages/{id}/$value`) and imported through `Espo\Core\Mail\Importer`.
 - Work per run (every message examined, not only imports) is capped by **Max Messages per Run**, and pages are
   requested no larger than the remaining budget; the next run continues from the saved `nextLink`.
-- Deletions (`Mail\MailRemovals`, setting **Move Deleted Emails to Trash**, on by default): Deleted Items has a delta
-  cursor of its own (`mail.deleteditems`, same cut-off). Each imported or recognized message gets an
-  `Office365SyncLink` (`resource` = `mail`, target = the Email, `remoteId` = the Graph ID of the user's copy).
-  - A message in Deleted Items whose Message-ID is an email in the user's EspoCRM mailbox, and `@removed` from Inbox /
-    Sent Items for a linked message, are both checked with `GET /me/messages?$filter=internetMessageId eq '…'`: if a
-    copy exists in any folder other than Deleted Items (a move, e.g. to Archive), nothing changes and the link follows
-    that copy; otherwise the email is moved to the user's Trash (`email_user.inTrash`, as EspoCRM's own Move to Trash)
-    and the link is marked `mailTrashed`. Emails in group folders are never touched; nothing is deleted.
-  - A message seen again in Inbox / Sent Items (moved back out of Deleted Items) takes its email out of Trash, only if
-    the link says the sync put it there. A user's own Trash in EspoCRM is never undone, and an email the user takes out
-    of Trash is not trashed again for the same Outlook copy.
-  - Deleted Items needs no earlier link, so mail deleted before this feature existed is also trashed, as long as it is
-    still in Deleted Items. Mail that was permanently deleted (or emptied from Deleted Items) before the feature was
-    installed cannot be traced and stays.
+- Folders and placement (`Mail\MailFolders`, `Mail\FolderMap`, `Mail\MailPlacement`; setting **Mirror Outlook
+  Folders**, on by default). Every email is kept where the user has it in Outlook, in the user's own view only
+  (`email_user`: `folderId`, `inArchive`, `inTrash`, the same changes as EspoCRM's Move to Folder / Archive / Trash):
+
+  | In Outlook | In EspoCRM |
+  |---|---|
+  | Inbox | Inbox |
+  | An Inbox subfolder (any depth) | The user's email folder of the same name ("Clients / Acme" for a nested one) |
+  | Deleted Items, Junk Email, or gone from the mailbox | Trash |
+  | Any other folder (Archive, folders outside the Inbox) | Archive |
+  | Sent Items, Drafts, Outbox | Unchanged |
+
+  - Each run lists the Inbox subfolders (up to 90, 5 levels) and creates, renames or (once empty) removes the matching
+    EspoCRM folders; mapping in sync state `mail.folders`. Each subfolder has its own delta cursor
+    (`mail.folder.<Graph ID>`), so mail filed there by Outlook rules is imported too.
+  - Each imported or recognized message gets an `Office365SyncLink` (`resource` = `mail`, target = the Email, `remoteId`
+    = the Graph ID of the user's copy, `mailPlacement` = where the sync last put the email).
+  - Deleted Items and Junk Email have delta cursors of their own (same cut-off). A message seen there, a linked message
+    reported `@removed` from a synchronized folder, and (once per account, resumable, `mail.reconcile`) every email in
+    the user's mailbox since the cut-off that has no link yet are looked up with
+    `GET /me/messages?$filter=internetMessageId eq '…'`; the best copy decides (Inbox, then a subfolder, then Sent
+    Items = no change, then another folder = Archive, then Deleted Items / Junk = Trash).
+  - EspoCRM wins: an email is moved only from where the sync last put it. The first time it is seen it is only moved out
+    of the Inbox, never out of the user's Trash. Group-folder emails are never touched and nothing is deleted.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

@@ -28,7 +28,7 @@
                     "name": "office365MaxMessagesPerRun"
                 },
                 {
-                    "name": "office365MailSyncDeletions"
+                    "name": "office365MailMirrorFolders"
                 }
             ]
         ]

@@ -51,9 +51,12 @@ Details, sync rules and conflict handling: [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 ## Sync rules at a glance
 
-- **Mail:** imports only, from Inbox and Sent Items. Deleting mail in Outlook moves it to the user's Trash in EspoCRM
-  (the email record is kept for other users and linked records; restoring it in Outlook restores it; administrators
-  can switch this off). Read state is not synced. The first run imports the last 7 days, or mail since the date the user picks.
+- **Mail:** imports from Inbox, its subfolders and Sent Items, and keeps each email where the user has it in Outlook:
+  Inbox subfolders become EspoCRM folders of the same name, mail deleted or marked as junk goes to the user's Trash,
+  and mail moved to any other folder goes to their Archive. Only the user's own view changes (the email record is kept
+  for other users and linked records), and an email the user moves in EspoCRM stays where they put it. Administrators
+  can switch this off (**Mirror Outlook Folders**). Read state is not synced. The first run imports the last 7 days, or
+  mail since the date the user picks.
 - **Calendar:** records assigned to the user go to Outlook **without attendees**, so Exchange sends no duplicate
   invitations (EspoCRM handles invitations). Outlook events arrive as Meetings, linked to the Contacts, Leads and Users
   found by attendee email address. Recurring series arrive as individual occurrences. An Outlook deletion removes the
