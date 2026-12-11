@@ -22,6 +22,7 @@ use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
+use Espo\Modules\Office365Integration\Sync\Backfill;
 use Espo\Modules\Office365Integration\Sync\CreateReconciler;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\Modules\Office365Integration\Sync\RecordAccess;
@@ -69,6 +70,7 @@ class CalendarSync
         private AddressBook $addressBook,
         private CreateReconciler $createReconciler,
         private RecordAccess $recordAccess,
+        private Backfill $backfill,
         private Log $log,
     ) {}
 
@@ -781,46 +783,28 @@ class CalendarSync
     }
 
     /**
-     * Queue the user's upcoming and recent records (used when calendar sync is switched on).
+     * Start queueing the user's existing calls and meetings in the synced range: the first batch now, the rest by
+     * the following sync runs.
+     *
+     * @return int Records queued now.
      */
     public function queueExisting(Office365Account $account): int
     {
+        // Fixed at the start, so the pass walks a stable set.
         $threshold = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
             ->sub(new DateInterval('P' . $this->config->getCalendarPastDays() . 'D'))
             ->format('Y-m-d H:i:s');
 
-        $count = 0;
+        $targets = [];
 
         foreach ($this->config->getCalendarEntityTypes() as $entityType) {
-            $collection = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select(['id'])
-                ->where([
-                    'assignedUserId' => $account->getUserId(),
-                    'dateEnd>=' => $threshold,
-                ])
-                ->limit(0, 2000)
-                ->find();
-
-            foreach ($collection as $entity) {
-                if ($this->linkRepository->findForTarget($account->getId(), $entityType, $entity->getId())) {
-                    continue;
-                }
-
-                $this->linkRepository->create(
-                    $account->getId(),
-                    Office365SyncLink::RESOURCE_CALENDAR,
-                    $entityType,
-                    $entity->getId(),
-                    Office365SyncLink::ORIGIN_ESPO,
-                    Office365SyncLink::ACTION_PUSH
-                );
-
-                $count++;
-            }
+            $targets[$entityType] = [
+                'assignedUserId' => $account->getUserId(),
+                'dateEnd>=' => $threshold,
+            ];
         }
 
-        return $count;
+        return $this->backfill->start($account, Office365SyncLink::RESOURCE_CALENDAR, $targets);
     }
 
     /**

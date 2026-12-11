@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.20 – 2026-12-10
+
+Fix from the post-0.1.19 review of PR #1.
+
+- Calendar and Contacts: switching the feature on (or connecting) now queues all of the user's existing records.
+  Before, only the first 5,000 contacts and the first 2,000 calls and 2,000 meetings were queued, and the rest were
+  never synced unless edited. The pass is resumable: up to 500 records are queued at once, then each sync run
+  queues the next 500, in ID order, until every record has been seen. Records already linked are skipped. A link
+  removed on purpose after the pass (e.g. the contact was deleted in Outlook) is not brought back.
+- The pass's cursor is stored in a new column, `backfillState`, written on its own. That way a sync run that saves its
+  copy of the account at the same time cannot erase it. The column is added when the extension is upgraded.
+
 ## 0.1.19 – 2026-12-10
 
 Fixes from the post-0.1.18 review of PR #1.

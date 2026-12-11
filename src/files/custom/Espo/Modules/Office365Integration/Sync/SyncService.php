@@ -18,6 +18,7 @@ use Espo\Modules\Office365Integration\Account\UserAccess;
 use Espo\Modules\Office365Integration\Calendar\CalendarSync;
 use Espo\Modules\Office365Integration\Contacts\ContactSync;
 use Espo\Modules\Office365Integration\Entities\Office365Account;
+use Espo\Modules\Office365Integration\Entities\Office365SyncLink;
 use Espo\Modules\Office365Integration\Graph\AuthException;
 use Espo\Modules\Office365Integration\Graph\GraphClientFactory;
 use Espo\Modules\Office365Integration\Graph\GraphException;
@@ -42,6 +43,7 @@ class SyncService
         private CalendarSync $calendarSync,
         private ContactSync $contactSync,
         private EmailAccountManager $emailAccountManager,
+        private Backfill $backfill,
         private Office365Config $config,
         private Log $log,
     ) {}
@@ -118,6 +120,11 @@ class SyncService
                 $lease->renew(true);
 
                 $this->run('calendar', $errors, function () use ($account, $client, $lease, &$summary) {
+                    // Queue the next batch of a pass over existing records, if one is in progress.
+                    $summary['calendarQueued'] = $this->backfill->continue(
+                        $account,
+                        Office365SyncLink::RESOURCE_CALENDAR
+                    );
                     $summary['calendarPushed'] = $this->calendarSync->push($account, $client, $lease);
                     $summary['calendarPulled'] = $this->calendarSync->pull($account, $client, $lease);
                 });
@@ -128,6 +135,10 @@ class SyncService
 
                 $this->run('contacts', $errors, function () use ($account, $client, $lease, &$summary) {
                     $folderId = $this->contactSync->ensureFolder($account, $client);
+                    $summary['contactsQueued'] = $this->backfill->continue(
+                        $account,
+                        Office365SyncLink::RESOURCE_CONTACTS
+                    );
                     $summary['contactsPushed'] = $this->contactSync->push($account, $client, $folderId, $lease);
                     $summary['contactsPulled'] = $this->contactSync->pull($account, $client, $folderId, $lease);
                 });

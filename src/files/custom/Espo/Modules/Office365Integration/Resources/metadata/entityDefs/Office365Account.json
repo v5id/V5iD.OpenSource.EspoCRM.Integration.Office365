@@ -76,6 +76,12 @@
             "layoutAvailabilityList": [],
             "directAccessDisabled": true
         },
+        "backfillState": {
+            "type": "jsonObject",
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
+        },
         "connectedAt": {
             "type": "datetime",
             "readOnly": true

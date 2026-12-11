@@ -21,6 +21,7 @@ use Espo\Modules\Office365Integration\Graph\GraphClient;
 use Espo\Modules\Office365Integration\Graph\GraphException;
 use Espo\Modules\Office365Integration\Office365Config;
 use Espo\Modules\Office365Integration\Sync\Lease;
+use Espo\Modules\Office365Integration\Sync\Backfill;
 use Espo\Modules\Office365Integration\Sync\CreateReconciler;
 use Espo\Modules\Office365Integration\Sync\LinkRepository;
 use Espo\Modules\Office365Integration\Sync\RecordAccess;
@@ -60,6 +61,7 @@ class ContactSync
         private AddressBook $addressBook,
         private CreateReconciler $createReconciler,
         private RecordAccess $recordAccess,
+        private Backfill $backfill,
         private Log $log,
     ) {}
 
@@ -621,37 +623,15 @@ class ContactSync
     }
 
     /**
-     * Queue all contacts assigned to the user (used when contact sync is switched on).
+     * Start queueing the user's existing contacts: the first batch now, the rest by the following sync runs.
+     *
+     * @return int Contacts queued now.
      */
     public function queueExisting(Office365Account $account): int
     {
-        $collection = $this->entityManager
-            ->getRDBRepository('Contact')
-            ->select(['id'])
-            ->where(['assignedUserId' => $account->getUserId()])
-            ->limit(0, 5000)
-            ->find();
-
-        $count = 0;
-
-        foreach ($collection as $entity) {
-            if ($this->linkRepository->findForTarget($account->getId(), 'Contact', $entity->getId())) {
-                continue;
-            }
-
-            $this->linkRepository->create(
-                $account->getId(),
-                Office365SyncLink::RESOURCE_CONTACTS,
-                'Contact',
-                $entity->getId(),
-                Office365SyncLink::ORIGIN_ESPO,
-                Office365SyncLink::ACTION_PUSH
-            );
-
-            $count++;
-        }
-
-        return $count;
+        return $this->backfill->start($account, Office365SyncLink::RESOURCE_CONTACTS, [
+            'Contact' => ['assignedUserId' => $account->getUserId()],
+        ]);
     }
 
     /**
