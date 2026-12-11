@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.8 – 2026-12-11
+
+- The Email page refreshes itself when the Microsoft 365 sync changes the user's mail: mail imported, moved, deleted,
+  junked, archived, or read / unread in Outlook shows up without reloading the page, usually within 20 seconds of the
+  sync run. EspoCRM's list only reloaded when the user navigated. The page asks the new `GET Office365/mailRevision`
+  every 20 seconds while the tab is visible (two small queries) and reloads the list in place (same folder, filter,
+  and as many emails as were shown) and the unread counts when a sync run changed something; the folder panel is
+  rebuilt when folders were created, renamed or removed. A refresh waits while emails are selected or a dialog is open.
+- Each sync run that changes a user's mail in EspoCRM increases a counter on their connection (new column
+  `mailRevision`, written on its own like `backfillState`).
+
 ## 1.1.7 – 2026-12-10
 
 Fix from the review of 1.1.6 (PR #3).

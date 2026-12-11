@@ -51,6 +51,9 @@ class MailPlacement
 {
     public const RECONCILE_KEY = 'mail.reconcile';
 
+    /** Changes made to EspoCRM since takeChanges() was last called (for the Email page's refresh). */
+    private int $changes = 0;
+
     public function __construct(
         private EntityManager $entityManager,
         private LinkRepository $linkRepository,
@@ -67,6 +70,16 @@ class MailPlacement
     public static function readChange(?string $recorded, bool $outlookIsRead): bool
     {
         return $recorded === null || $recorded === '' || $recorded !== ($outlookIsRead ? '1' : '0');
+    }
+
+    /**
+     * How many emails were moved or had their read state changed in EspoCRM since the last call.
+     */
+    public function takeChanges(): int
+    {
+        [$count, $this->changes] = [$this->changes, 0];
+
+        return $count;
     }
 
     /**
@@ -191,6 +204,7 @@ class MailPlacement
             ->build();
 
         $this->entityManager->getQueryExecutor()->execute($update);
+        $this->changes++;
 
         if ($isRead) {
             // As EspoCRM's own Mark as Read: the "email received" notification is read too.
@@ -575,6 +589,7 @@ class MailPlacement
             ->build();
 
         $this->entityManager->getQueryExecutor()->execute($update);
+        $this->changes++;
     }
 
     private function updateLink(Office365SyncLink $link, ?string $remoteId, mixed $placement): void

@@ -5,15 +5,145 @@
  */
 
 /**
- * EspoCRM's Email list, with two changes to the folder panel:
+ * EspoCRM's Email list, with three changes:
  * - the folders are shown as a collapsible tree (see views/email-folder/list-side);
- * - the panel scrolls on its own. EspoCRM pins the panel while the page scrolls and moves it with the page, so a
+ * - the folder panel scrolls on its own. EspoCRM pins the panel while the page scrolls and moves it with the page, so a
  *   folder list longer than the email list could not be scrolled to the end. Here the panel is as tall as the window
- *   below it and has its own scroll bar; it is still pinned while the email list scrolls.
+ *   below it and has its own scroll bar; it is still pinned while the email list scrolls;
+ * - the page refreshes itself when the Microsoft 365 sync changed the user's mail (imported, moved, deleted, read or
+ *   unread in Outlook). It asks Office365/mailRevision every POLL_SECONDS while the tab is visible, and reloads the
+ *   list (and with it the unread counts) when the revision changed, and the folder panel when the folders changed.
+ *   A refresh waits while emails are selected or a dialog is open, so it never gets in the user's way.
  */
 define('office365-integration:views/email/list', ['views/email/list'], (Dep) => {
 
+    const POLL_SECONDS = 20;
+
     return class extends Dep {
+
+        setup() {
+            super.setup();
+
+            /** @type {?number} */
+            this.o365Revision = null;
+            /** @type {?string} */
+            this.o365Folders = null;
+            /** @type {?number} */
+            this.o365Timer = null;
+            this.o365Busy = false;
+            this.o365Removed = false;
+
+            this.o365OnVisibility = () => {
+                if (document.visibilityState === 'visible') {
+                    this.o365Poll();
+                }
+            };
+
+            document.addEventListener('visibilitychange', this.o365OnVisibility);
+
+            this.o365Timer = window.setInterval(() => this.o365Poll(), POLL_SECONDS * 1000);
+
+            this.once('remove', () => {
+                this.o365Removed = true;
+                window.clearInterval(this.o365Timer);
+                document.removeEventListener('visibilitychange', this.o365OnVisibility);
+            });
+
+            this.o365Poll();
+        }
+
+        /**
+         * @private
+         */
+        o365Poll() {
+            if (this.o365Busy || this.o365Removed || document.visibilityState !== 'visible') {
+                return;
+            }
+
+            this.o365Busy = true;
+
+            Espo.Ajax.getRequest('Office365/mailRevision')
+                .then(data => this.o365Apply(data || {}))
+                .catch(xhr => {
+                    // Not worth a message: tried again at the next poll.
+                    if (xhr) {
+                        xhr.errorIsHandled = true;
+                    }
+                })
+                .finally(() => this.o365Busy = false);
+        }
+
+        /**
+         * @private
+         * @param {{revision?: ?number, folders?: string}} data
+         * @return {Promise|undefined}
+         */
+        o365Apply(data) {
+            const first = this.o365Revision === null && this.o365Folders === null;
+            const revisionChanged = data.revision != null && data.revision !== this.o365Revision;
+            const foldersChanged = !!data.folders && data.folders !== this.o365Folders;
+
+            if (first) {
+                // The page was just loaded: it is current.
+                this.o365Revision = data.revision ?? null;
+                this.o365Folders = data.folders ?? null;
+
+                return;
+            }
+
+            if (!revisionChanged && !foldersChanged) {
+                return;
+            }
+
+            if (this.o365UserIsBusy()) {
+                // Left unrecorded, so the next poll tries again.
+                return;
+            }
+
+            this.o365Revision = data.revision ?? this.o365Revision;
+            this.o365Folders = data.folders ?? this.o365Folders;
+
+            if (foldersChanged && this.hasView('folders')) {
+                this.clearView('folders');
+                this.loadFolders();
+            }
+
+            if (revisionChanged) {
+                return this.o365ReloadList();
+            }
+        }
+
+        /**
+         * Emails selected or a dialog open: a refresh now would get in the way.
+         *
+         * @private
+         * @return {boolean}
+         */
+        o365UserIsBusy() {
+            const recordView = this.getRecordView && this.getRecordView();
+
+            if (recordView && recordView.checkedList && recordView.checkedList.length) {
+                return true;
+            }
+
+            return !!document.querySelector('.modal.in, .modal.show');
+        }
+
+        /**
+         * Reload the list in place: same folder, filter and page, and as many emails as are shown (after "Show more").
+         *
+         * @private
+         * @return {Promise}
+         */
+        o365ReloadList() {
+            const collection = this.collection;
+            const maxSize = collection.maxSize;
+            const shown = Math.max(collection.length, maxSize);
+
+            return collection.fetch({maxSize: shown})
+                .then(() => collection.maxSize = maxSize)
+                .catch(() => collection.maxSize = maxSize);
+        }
 
         createView(key, viewName, options, callback) {
             if (key === 'folders' && viewName === 'views/email-folder/list-side') {

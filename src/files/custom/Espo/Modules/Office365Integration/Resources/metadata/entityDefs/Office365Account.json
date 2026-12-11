@@ -82,6 +82,13 @@
             "layoutAvailabilityList": [],
             "directAccessDisabled": true
         },
+        "mailRevision": {
+            "type": "int",
+            "default": 0,
+            "readOnly": true,
+            "layoutAvailabilityList": [],
+            "directAccessDisabled": true
+        },
         "connectedAt": {
             "type": "datetime",
             "readOnly": true

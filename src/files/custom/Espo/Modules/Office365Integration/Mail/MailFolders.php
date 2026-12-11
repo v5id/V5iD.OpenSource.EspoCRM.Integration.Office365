@@ -44,10 +44,20 @@ class MailFolders
     private const MAX_DEPTH = 5;
     private const NAME_MAX_LENGTH = 64;
 
+    /** EspoCRM folders created, renamed or removed since takeChanges() was last called. */
+    private int $changes = 0;
+
     public function __construct(
         private EntityManager $entityManager,
         private Log $log,
     ) {}
+
+    public function takeChanges(): int
+    {
+        [$count, $this->changes] = [$this->changes, 0];
+
+        return $count;
+    }
 
     /**
      * @throws AuthException
@@ -258,10 +268,12 @@ class MailFolders
                 $folder = $this->entityManager->getRDBRepositoryByClass(EmailFolder::class)->getNew();
                 $folder->set(['name' => $name, 'assignedUserId' => $userId]);
                 $this->entityManager->saveEntity($folder);
+                $this->changes++;
             } else if ($folder->get('name') !== $name && ($sub[$graphId]['name'] ?? null) !== $name) {
                 // Renamed in Outlook.
                 $folder->set('name', $name);
                 $this->entityManager->saveEntity($folder);
+                $this->changes++;
             }
 
             $result[$graphId] = array_filter([
@@ -310,6 +322,7 @@ class MailFolders
 
         if ($folder) {
             $this->entityManager->removeEntity($folder);
+            $this->changes++;
         }
 
         return true;

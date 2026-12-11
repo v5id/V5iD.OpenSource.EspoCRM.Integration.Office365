@@ -61,6 +61,9 @@ class MailSync
      */
     private const MAX_SECONDS = 30;
 
+    /** Messages imported in the current run, counted as they are imported (see pull()). */
+    private int $importedThisRun = 0;
+
     /**
      * Cursor format. 2: an unfiltered delta with the import cut-off applied here. Earlier cursors were built with a
      * receivedDateTime $filter, for which Graph returns at most 5,000 messages in total, so they are rebuilt once.
@@ -93,6 +96,43 @@ class MailSync
      * @throws LeaseLostException
      */
     public function pull(Office365Account $account, GraphClient $client, ?Lease $lease = null): int
+    {
+        $this->importedThisRun = 0;
+        $this->placement->takeChanges();
+        $this->folders->takeChanges();
+
+        try {
+            return $this->pullAll($account, $client, $lease);
+        } finally {
+            // Also after an error: what was changed before it is in EspoCRM.
+            $changes = $this->importedThisRun + $this->placement->takeChanges() + $this->folders->takeChanges();
+
+            if ($changes > 0) {
+                $this->bumpRevision($account);
+            }
+        }
+    }
+
+    /**
+     * Tell open Email pages that the user's mailbox in EspoCRM changed (see Api\GetMailRevision). A column of its own,
+     * written with a single statement, so the run's own save of the account cannot overwrite it.
+     */
+    private function bumpRevision(Office365Account $account): void
+    {
+        try {
+            $this->entityManager->getPDO()
+                ->prepare('UPDATE office365_account SET mail_revision = COALESCE(mail_revision, 0) + 1 WHERE id = ?')
+                ->execute([$account->getId()]);
+        } catch (Throwable $e) {
+            $this->log->warning("Office365: could not update the mail revision of {$account->getId()}: " . $e->getMessage());
+        }
+    }
+
+    /**
+     * @throws AuthException
+     * @throws LeaseLostException
+     */
+    private function pullAll(Office365Account $account, GraphClient $client, ?Lease $lease): int
     {
         // The budget limits work (messages examined), not only imports.
         $budget = $this->config->getMaxMessagesPerRun();
@@ -309,6 +349,7 @@ class MailSync
 
                 if ($this->processMessage($account, $client, $item, $target)) {
                     $imported++;
+                    $this->importedThisRun++;
                 }
             }
 

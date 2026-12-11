@@ -55,7 +55,7 @@ Details, sync rules and conflict handling: [docs/ARCHITECTURE.md](docs/ARCHITECT
   Inbox subfolders become EspoCRM folders of the same name (shown as a collapsible tree, like Outlook's), mail deleted or marked as junk goes to the user's Trash,
   and mail moved to any other folder goes to their Archive. Only the user's own view changes (the email record is kept
   for other users and linked records), and an email the user moves in EspoCRM stays where they put it. Administrators
-  can switch this off (**Mirror Outlook Folders**). Read / unread is kept the same both ways (**Sync Read / Unread**). The first run imports the last 7 days, or
+  can switch this off (**Mirror Outlook Folders**). The Email page refreshes itself after a sync changes the user's mail. Read / unread is kept the same both ways (**Sync Read / Unread**). The first run imports the last 7 days, or
   mail since the date the user picks.
 - **Calendar:** records assigned to the user go to Outlook **without attendees**, so Exchange sends no duplicate
   invitations (EspoCRM handles invitations). Outlook events arrive as Meetings, linked to the Contacts, Leads and Users
