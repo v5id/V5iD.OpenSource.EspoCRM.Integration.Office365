@@ -156,6 +156,11 @@ name that Graph documents.
   error; null without a connection). The Email list (`client/.../views/email/list.js`) polls it every 20 seconds while
   the tab is visible and reloads the list, or rebuilds the folder panel, when they change; not while emails are
   selected or a dialog is open.
+- Quick check (1.1.9): the page polls `GET Office365/mailRevision?check=1` every 15 seconds. The endpoint claims the
+  account's check slot (`mailCheckedAt`, one conditional `UPDATE`, 15 seconds) and calls
+  `SyncService::quickMailSync()`: under the account lock, `MailSync::hasChanges()` reads one item from the Inbox and
+  Deleted Items delta links (reusable, so nothing is consumed); if there are changes, `MailSync::pull()` runs with a
+  10-second limit. Nothing else (calendar, contacts, lastSyncAt) is touched; failures are logged and left to cron.
 - Sending: one `POST /me/sendMail` with base64 MIME. With Bcc recipients: create a draft from the MIME, `PATCH`
   `bccRecipients`, then `POST …/send` (Symfony strips the Bcc header from the MIME). If that fails, the draft is
   deleted.

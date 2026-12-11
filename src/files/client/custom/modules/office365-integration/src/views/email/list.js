@@ -10,14 +10,17 @@
  * - the folder panel scrolls on its own. EspoCRM pins the panel while the page scrolls and moves it with the page, so a
  *   folder list longer than the email list could not be scrolled to the end. Here the panel is as tall as the window
  *   below it and has its own scroll bar; it is still pinned while the email list scrolls;
- * - the page refreshes itself when the Microsoft 365 sync changed the user's mail (imported, moved, deleted, read or
- *   unread in Outlook). It asks Office365/mailRevision every POLL_SECONDS while the tab is visible, and reloads the
- *   list (and with it the unread counts) when the revision changed, and the folder panel when the folders changed.
- *   A refresh waits while emails are selected or a dialog is open, so it never gets in the user's way.
+ * - the page follows Outlook within seconds. Every POLL_SECONDS while the tab is visible it asks
+ *   Office365/mailRevision?check=1, which checks the mailbox for changes in Outlook and, if there are any, runs the
+ *   mail sync right away (see Api/GetMailRevision). When the sync changed the user's mail (imported, moved, deleted,
+ *   read or unread), the list is reloaded in place (and with it the unread counts), and the folder panel when the
+ *   folders changed. A refresh waits while emails are selected or a dialog is open, so it never gets in the user's
+ *   way. Each check is logged to the browser console (verbose level) as "[Microsoft 365]".
  */
 define('office365-integration:views/email/list', ['views/email/list'], (Dep) => {
 
-    const POLL_SECONDS = 20;
+    const POLL_SECONDS = 15;
+    const LOG_PREFIX = '[Microsoft 365]';
 
     return class extends Dep {
 
@@ -62,13 +65,22 @@ define('office365-integration:views/email/list', ['views/email/list'], (Dep) => 
 
             this.o365Busy = true;
 
-            Espo.Ajax.getRequest('Office365/mailRevision')
-                .then(data => this.o365Apply(data || {}))
+            Espo.Ajax.getRequest('Office365/mailRevision', {check: 1})
+                .then(data => {
+                    data = data || {};
+
+                    console.debug(LOG_PREFIX, 'mail check:', data.check, '· revision', data.revision,
+                        '(page has', this.o365Revision + ')');
+
+                    return this.o365Apply(data);
+                })
                 .catch(xhr => {
                     // Not worth a message: tried again at the next poll.
                     if (xhr) {
                         xhr.errorIsHandled = true;
                     }
+
+                    console.debug(LOG_PREFIX, 'mail check failed:', xhr && xhr.status);
                 })
                 .finally(() => this.o365Busy = false);
         }
@@ -97,8 +109,12 @@ define('office365-integration:views/email/list', ['views/email/list'], (Dep) => 
 
             if (this.o365UserIsBusy()) {
                 // Left unrecorded, so the next poll tries again.
+                console.debug(LOG_PREFIX, 'refresh waits: emails selected or a dialog is open');
+
                 return;
             }
+
+            console.info(LOG_PREFIX, 'mail changed in Outlook: refreshing the list');
 
             this.o365Revision = data.revision ?? this.o365Revision;
             this.o365Folders = data.folders ?? this.o365Folders;

@@ -95,14 +95,18 @@ class MailSync
      * @throws AuthException
      * @throws LeaseLostException
      */
-    public function pull(Office365Account $account, GraphClient $client, ?Lease $lease = null): int
-    {
+    public function pull(
+        Office365Account $account,
+        GraphClient $client,
+        ?Lease $lease = null,
+        ?int $maxSeconds = null,
+    ): int {
         $this->importedThisRun = 0;
         $this->placement->takeChanges();
         $this->folders->takeChanges();
 
         try {
-            return $this->pullAll($account, $client, $lease);
+            return $this->pullAll($account, $client, $lease, $maxSeconds ?? self::MAX_SECONDS);
         } finally {
             // Also after an error: what was changed before it is in EspoCRM.
             $changes = $this->importedThisRun + $this->placement->takeChanges() + $this->folders->takeChanges();
@@ -111,6 +115,51 @@ class MailSync
                 $this->bumpRevision($account);
             }
         }
+    }
+
+    /**
+     * Whether Outlook has mail changes the sync has not taken in: a new, moved, deleted or re-read message in the Inbox,
+     * or a change in Deleted Items. Reads one item from each folder's saved delta link, which is not used up (the sync
+     * reads it again). Costs two small requests; a folder without a finished round counts as changed.
+     *
+     * @throws AuthException
+     * @throws GraphException
+     */
+    public function hasChanges(Office365Account $account, GraphClient $client): bool
+    {
+        $folders = ['inbox'];
+
+        if ($this->config->isMailFolderMirrorEnabled()) {
+            $folders[] = 'deleteditems';
+        }
+
+        foreach ($folders as $folder) {
+            $state = $account->getSyncState('mail.' . $folder);
+
+            if (
+                ($state['v'] ?? 1) < self::STATE_VERSION ||
+                !empty($state['nextLink']) ||
+                empty($state['deltaLink'])
+            ) {
+                return true;
+            }
+
+            try {
+                $page = $client->get((string) $state['deltaLink'], [], ['Prefer' => 'odata.maxpagesize=1']);
+            } catch (GraphException $e) {
+                if ($e->isSyncStateInvalid()) {
+                    return true;
+                }
+
+                throw $e;
+            }
+
+            if (!empty($page['value']) || !empty($page['@odata.nextLink'])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -132,11 +181,11 @@ class MailSync
      * @throws AuthException
      * @throws LeaseLostException
      */
-    private function pullAll(Office365Account $account, GraphClient $client, ?Lease $lease): int
+    private function pullAll(Office365Account $account, GraphClient $client, ?Lease $lease, int $maxSeconds): int
     {
         // The budget limits work (messages examined), not only imports.
         $budget = $this->config->getMaxMessagesPerRun();
-        $deadline = time() + self::MAX_SECONDS;
+        $deadline = time() + $maxSeconds;
         $imported = 0;
         $mirror = $this->config->isMailFolderMirrorEnabled();
         $folders = $this->config->getMailFolders();

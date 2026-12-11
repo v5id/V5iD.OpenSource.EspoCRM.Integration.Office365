@@ -77,6 +77,66 @@ class SyncService
         }
     }
 
+    public const QUICK_UNCHANGED = 'unchanged';
+    public const QUICK_SYNCED = 'synced';
+    public const QUICK_LOCKED = 'locked';
+    public const QUICK_OFF = 'off';
+    public const QUICK_ERROR = 'error';
+
+    /**
+     * A quick mail-only check for an open Email page (see Api\GetMailRevision): if Outlook reports changes since the
+     * last run, the mail sync runs now, for at most $maxSeconds; otherwise it costs two small Graph requests. Calendar
+     * and contacts are left to the scheduled run. Never throws: a failure is logged and left to the scheduled run, which
+     * also handles a token that needs reconnecting.
+     *
+     * @return self::QUICK_* constant
+     */
+    public function quickMailSync(string $accountId, int $maxSeconds): string
+    {
+        if (!$this->providerResolver->getActive() || !$this->config->isFeatureAllowed(Office365Config::FEATURE_MAIL)) {
+            return self::QUICK_OFF;
+        }
+
+        $token = $this->accountService->acquireLock($accountId);
+
+        if ($token === null) {
+            // The scheduled run (or another tab) is syncing right now.
+            return self::QUICK_LOCKED;
+        }
+
+        $lease = new Lease($this->accountService, $accountId, $token);
+
+        try {
+            $account = $this->accountService->getById($accountId);
+
+            if (!$account || !$account->isConnected() || !$account->syncMail()) {
+                return self::QUICK_OFF;
+            }
+
+            $user = $this->entityManager->getEntityById('User', $account->getUserId());
+
+            if (!$user instanceof User || !$user->get('isActive') || !UserAccess::canConnect($user)) {
+                return self::QUICK_OFF;
+            }
+
+            $client = $this->graphClientFactory->create($account);
+
+            if (!$this->mailSync->hasChanges($account, $client)) {
+                return self::QUICK_UNCHANGED;
+            }
+
+            $this->mailSync->pull($account, $client, $lease, $maxSeconds);
+
+            return self::QUICK_SYNCED;
+        } catch (Throwable $e) {
+            $this->log->info("Office365: quick mail check for account $accountId failed: " . $e->getMessage());
+
+            return self::QUICK_ERROR;
+        } finally {
+            $lease->release();
+        }
+    }
+
     /**
      * @return array<string, int|string>
      */

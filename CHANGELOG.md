@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.9 – 2026-12-11
+
+- An open Email page follows Outlook within about 15–30 seconds instead of waiting for the 5-minute sync. Every 15
+  seconds, while the tab is visible, the page asks the server to check the mailbox: two small Graph requests read one
+  item from the saved Inbox and Deleted Items delta links (which are not used up). If Outlook has changes, the mail
+  sync runs right away for that user, for at most 10 seconds, under the same lock as the scheduled run; the page then
+  reloads. Calendar and contacts stay on the scheduled run. At most one check per user runs every 15 seconds,
+  however many pages are open (new column `mailCheckedAt`, claimed with one statement). A failed check is left to the
+  scheduled run and never shown as an error.
+- In 1.1.8 the page reloaded only after a scheduled run (every 5 minutes) had changed something, so watching the page
+  for a few minutes often showed nothing. Each check is now logged in the browser console (verbose level) as
+  `[Microsoft 365] mail check: …`, and the response says what the check did (`unchanged`, `synced`, `locked`,
+  `throttled`, `off`, `error`).
+
 ## 1.1.8 – 2026-12-11
 
 - The Email page refreshes itself when the Microsoft 365 sync changes the user's mail: mail imported, moved, deleted,

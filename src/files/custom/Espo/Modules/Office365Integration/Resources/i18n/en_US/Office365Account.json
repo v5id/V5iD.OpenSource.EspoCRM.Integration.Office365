@@ -16,7 +16,8 @@
         "oAuthAccount": "OAuth Account",
         "emailAccount": "Email Account",
         "contactFolderId": "Contact Folder ID",
-        "mailRevision": "Mail Revision"
+        "mailRevision": "Mail Revision",
+        "mailCheckedAt": "Mail Last Checked"
     },
     "links": {
         "user": "User",
